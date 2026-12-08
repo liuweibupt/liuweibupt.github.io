@@ -10,7 +10,7 @@ redirect_from:
 
 # About Me
 
-I am a Ph.D. student in DSPLab at Tsinghua University's School of Integrated Circuits, advised by Hu He. My research is at the intersection of computer architecture and AI.
+I am a Ph.D. student in [DSPLab](https://dsp.ime.tsinghua.edu.cn/) at Tsinghua University's School of Integrated Circuits, advised by [Hu He](https://dsp.ime.tsinghua.edu.cn/). My research is at the intersection of computer architecture and AI.
 
 - **GPU architecture**, including multi-precision Tensor Cores and special-function units (SFUs).
 - **Simulation and modeling**, including how numerical precision affects model training and inference.
