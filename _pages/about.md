@@ -13,7 +13,7 @@ redirect_from:
 I am a Ph.D. student in [DSPLab](https://dsp.ime.tsinghua.edu.cn/) at Tsinghua University's School of Integrated Circuits, advised by [Hu He](https://www.sic.tsinghua.edu.cn/info/1010/1734.htm). My research is at the intersection of computer architecture and AI.
 
 - **GPU architecture**, including multi-precision Tensor Cores and special-function units (SFUs).
-- **Simulation and modeling**, including how numerical precision affects model training and inference.
+- **Simulation and modeling** of GPU architectures, including how numerical precision affects model training and inference.
 - **Design-space exploration** for emerging AI workloads and advanced packaging.
 
 I am a core contributor to [Ventus](https://github.com/THU-DSP-LAB/ventus-gpgpu), an open-source RISC-V GPGPU. I lead AI hardware development for Ventus, including the [design of Tensor Cores](https://zhuanlan.zhihu.com/p/2096556999823704507) and supporting execution units such as [SFUs](https://zhuanlan.zhihu.com/p/2096981471168934812) and TMA. I study how to balance compute and memory resources for AI workloads within area and power budgets.
