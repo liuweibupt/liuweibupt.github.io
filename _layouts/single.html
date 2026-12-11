@@ -57,6 +57,9 @@ layout: default
       {% endunless %}
 
       <section class="page__content" itemprop="text">
+        {% if page.alternate %}
+          <p><a href="{{ page.alternate.url | relative_url }}" lang="{{ page.alternate.lang }}" hreflang="{{ page.alternate.lang }}">{{ page.alternate.label | escape }}</a></p>
+        {% endif %}
         {% if page.collection == 'publications' and page.thumbnail %}
           <figure class="lw-single-paper-figure">
             <img src="{{ page.thumbnail | prepend: "/images/" | prepend: base_path }}" alt="{{ page.thumbnail_alt | default: page.title | escape }}">
