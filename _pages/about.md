@@ -43,6 +43,12 @@ I am a core contributor to [Ventus](https://github.com/THU-DSP-LAB/ventus-gpgpu)
 
 [Open-source projects](/projects/) · [Patents](/patents/)
 
+## Internships
+
+- **ByteDance** · Recommendation and advertising algorithms
+- **ByteDance** · Performance profiling for AI chips
+- **Tencent TEG** · Project Up (青云计划)
+
 ## Honors and Awards
 
 - **2025–2026** · National Scholarship
