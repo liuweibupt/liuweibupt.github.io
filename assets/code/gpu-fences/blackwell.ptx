@@ -1,0 +1,80 @@
+// Compile-only: TMEM allocation, mbarrier initialization, and kernel launch are omitted.
+// ptxas -arch=sm_103a blackwell.ptx -o blackwell.cubin
+// cuobjdump --dump-sass blackwell.cubin
+.version 9.0
+.target sm_103a
+.address_size 64
+
+// The scalar store/load are collective at warp granularity. A CTA barrier
+// separates the store and load phases; each wait covers its own TMEM direction.
+.visible .entry tmem_handoff(
+    .param .u32 tensor_addr,
+    .param .u32 input,
+    .param .u64 output_addr
+) {
+    .reg .u32 tensor, value, result;
+    .reg .u64 output;
+    ld.param.u32 tensor, [tensor_addr];
+    ld.param.u32 value, [input];
+    ld.param.u64 output, [output_addr];
+
+    tcgen05.st.sync.aligned.32x32b.x1.b32 [tensor], {value};
+    tcgen05.wait::st.sync.aligned;
+    tcgen05.fence::before_thread_sync;
+    bar.sync 0;
+    tcgen05.fence::after_thread_sync;
+    tcgen05.ld.sync.aligned.32x32b.x1.b32 {result}, [tensor];
+    tcgen05.wait::ld.sync.aligned;
+    st.global.u32 [output], result;
+    ret;
+}
+
+// One elected lane issues a shared-to-TMEM copy and arranges a later arrival
+// on a barrier. The host and the consumer that waits on it are outside this probe.
+.visible .entry copy_and_commit(
+    .param .u32 tensor_addr,
+    .param .u64 shared_descriptor,
+    .param .u32 shared_barrier_addr
+) {
+    .reg .u32 tensor, bar_addr;
+    .reg .u64 desc;
+    .reg .pred issuer;
+    ld.param.u32 tensor, [tensor_addr];
+    ld.param.u64 desc, [shared_descriptor];
+    ld.param.u32 bar_addr, [shared_barrier_addr];
+
+    elect.sync _|issuer, 0xffffffff;
+    @!issuer bra done;
+    tcgen05.cp.cta_group::1.128x256b [tensor], desc;
+    tcgen05.commit.cta_group::1.mbarrier::arrive::one.shared::cluster.b64 [bar_addr];
+done:
+    ret;
+}
+
+// One elected lane per participating warp issues a matrix operation whose
+// result is in TMEM. A valid instruction descriptor selects the matrix shape.
+.visible .entry tensor_mma(
+    .param .u32 tensor_destination,
+    .param .u64 a_descriptor,
+    .param .u64 b_descriptor,
+    .param .u32 instruction_descriptor,
+    .param .u32 shared_barrier_addr
+) {
+    .reg .pred issuer, accumulate;
+    .reg .b32 tensor, idesc, bar_addr;
+    .reg .b64 a_desc, b_desc;
+    ld.param.u32 tensor, [tensor_destination];
+    ld.param.u64 a_desc, [a_descriptor];
+    ld.param.u64 b_desc, [b_descriptor];
+    ld.param.u32 idesc, [instruction_descriptor];
+    ld.param.u32 bar_addr, [shared_barrier_addr];
+    setp.ne.u32 accumulate, 0, 0;
+
+    elect.sync _|issuer, 0xffffffff;
+    @!issuer bra done;
+    tcgen05.mma.cta_group::1.kind::f16
+        [tensor], a_desc, b_desc, idesc, accumulate;
+    tcgen05.commit.cta_group::1.mbarrier::arrive::one.shared::cluster.b64 [bar_addr];
+done:
+    ret;
+}

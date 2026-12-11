@@ -1,0 +1,228 @@
+{% assign fd_lang = page.lang | default: "en" | slice: 0, 2 %}
+{% if include.diagram == "proxies" %}
+<figure class="fd" aria-labelledby="fd-proxy-title" markdown="0">
+  <figcaption id="fd-proxy-title">{% if fd_lang == "zh" %}B300 的访存路径与 proxy 边界{% else %}B300 memory paths and proxy boundaries{% endif %}</figcaption>
+  <div class="fd-proxy-map" role="img" aria-describedby="fd-map-desc" aria-label="{% if fd_lang == 'zh' %}B300 内核使用的九个硬件与存储节点{% else %}Nine hardware and storage nodes used by a B300 kernel{% endif %}">
+    <div class="fd-chip fd-map-node" style="--x:15%;--y:13%"><b>{% if fd_lang == "zh" %}Warp 寄存器{% else %}Warp registers{% endif %}</b><span>RF</span></div>
+    <div class="fd-chip fd-map-node" style="--x:50%;--y:13%"><b>LSU</b><span>{% if fd_lang == "zh" %}通用访存{% else %}Generic proxy{% endif %}</span></div>
+    <div class="fd-chip fd-map-node" style="--x:85%;--y:13%"><b>{% if fd_lang == "zh" %}全局内存{% else %}Global memory{% endif %}</b><span>L2 / GMEM</span></div>
+    <div class="fd-chip fd-map-node" style="--x:15%;--y:50%"><b>TMEM</b><span>{% if fd_lang == "zh" %}张量内存{% else %}Tensor memory{% endif %}</span></div>
+    <div class="fd-chip fd-map-node fd-core" style="--x:50%;--y:50%"><b>Tensor Core</b><span>tcgen05</span></div>
+    <div class="fd-chip fd-map-node fd-core" style="--x:85%;--y:50%"><b>TMA</b><span>{% if fd_lang == "zh" %}异步搬运{% else %}Async copies{% endif %}</span></div>
+    <div class="fd-chip fd-map-node fd-register" style="--x:15%;--y:87%"><b>mbarrier</b><span>{% if fd_lang == "zh" %}状态位于 SMEM{% else %}State in SMEM{% endif %}</span></div>
+    <div class="fd-chip fd-map-node" style="--x:50%;--y:87%"><b>SMEM / DSMEM</b><span>{% if fd_lang == "zh" %}共享内存{% else %}Shared memory{% endif %}</span></div>
+    <div class="fd-chip fd-map-node" style="--x:85%;--y:87%"><b>TensorMap</b><span>{% if fd_lang == "zh" %}描述符{% else %}Descriptor{% endif %}</span></div>
+
+    <!-- Generic loads/stores via LSU to global or shared memory. -->
+    <i class="fd-wire fd-h fd-left fd-right" style="--x:27.5%;--y:13%;--l:10%"></i>
+    <i class="fd-wire fd-h fd-left fd-right" style="--x:62.5%;--y:13%;--l:10%"></i>
+    <i class="fd-wire fd-v fd-up" style="--x:43%;--y:24%;--l:4%"></i>
+    <i class="fd-wire fd-h" style="--x:33%;--y:28%;--l:10%"></i>
+    <i class="fd-wire fd-v" style="--x:33%;--y:28%;--l:59%"></i>
+    <i class="fd-wire fd-h fd-right" style="--x:33%;--y:87%;--l:4.5%"></i>
+    <!-- Register/TMEM access, Tensor Core operands/results, and bulk copies. -->
+    <i class="fd-wire fd-v fd-up fd-down" style="--x:15%;--y:24%;--l:15%"></i>
+    <i class="fd-wire fd-h fd-left fd-right" style="--x:27.5%;--y:50%;--l:10%"></i>
+    <i class="fd-wire fd-v fd-up" style="--x:50%;--y:61%;--l:15%"></i>
+    <i class="fd-wire fd-v fd-up fd-down" style="--x:85%;--y:24%;--l:15%"></i>
+    <i class="fd-wire fd-h fd-right" style="--x:67%;--y:50%;--l:5.5%"></i>
+    <i class="fd-wire fd-v" style="--x:67%;--y:50%;--l:37%"></i>
+    <i class="fd-wire fd-h fd-left" style="--x:62.5%;--y:87%;--l:4.5%"></i>
+    <!-- Single-thread instruction issue and TensorMap descriptor lookup. -->
+    <i class="fd-wire fd-v fd-command" style="--x:20%;--y:24%;--l:7.5%"></i>
+    <i class="fd-wire fd-h fd-command" style="--x:20%;--y:31.5%;--l:26%"></i>
+    <i class="fd-wire fd-v fd-command fd-down" style="--x:46%;--y:31.5%;--l:7.5%"></i>
+    <i class="fd-wire fd-v fd-command fd-up" style="--x:85%;--y:61%;--l:15%"></i>
+    <!-- Commit signals an arrival on a shared-memory barrier. -->
+    <i class="fd-wire fd-v fd-notify" style="--x:44%;--y:61%;--l:7%"></i>
+    <i class="fd-wire fd-h fd-notify" style="--x:15%;--y:68%;--l:29%"></i>
+    <i class="fd-wire fd-v fd-notify fd-down" style="--x:15%;--y:68%;--l:8%"></i>
+  </div>
+  <div class="fd-lines-key">
+    <span>{% if fd_lang == "zh" %}数据访问{% else %}Data access{% endif %}</span>
+    <span>{% if fd_lang == "zh" %}指令或描述符{% else %}Issue or descriptor{% endif %}</span>
+    <span>{% if fd_lang == "zh" %}完成通知{% else %}Completion signal{% endif %}</span>
+  </div>
+  <p class="fd-note" id="fd-map-desc">{% if fd_lang == "zh" %}Warp 经 LSU 读写全局或共享内存，并用 tcgen05.ld/st 在寄存器与 TMEM 之间传输数据。TMA 通过 tensormap proxy 读取描述符，通过 async proxy 搬运全局内存与共享内存之间的瓦片。Tensor Core 读取共享内存或 TMEM 中的操作数，将累加值写入 TMEM。tcgen05.commit 让完成事件触发共享内存中 mbarrier 的 arrival。{% else %}Warps access global and shared memory through the LSU and transfer values between registers and TMEM with tcgen05.ld/st. TMA fetches its descriptor through the tensormap proxy and moves tiles between global and shared memory through the async proxy. The Tensor Core reads operands from shared memory or TMEM and accumulates in TMEM. A tcgen05.commit signals completion through an arrival on an mbarrier in shared memory.{% endif %}</p>
+</figure>
+{% else %}
+{% if include.diagram == "evolution" %}
+{% assign fd_tabs = "Ampere|Hopper|Blackwell" | split: "|" %}
+{% capture fd_title %}{% if fd_lang == "zh" %}从数据搬运到累加器{% else %}From tile movement to accumulation{% endif %}{% endcapture %}
+{% else %}
+{% if fd_lang == "zh" %}
+{% assign fd_tabs = "发布 B|写入 A|交出 A|完成 MMA|读出 D|复用 D" | split: "|" %}
+{% assign fd_title = "跟踪一次 Blackwell 瓦片交接" %}
+{% else %}
+{% assign fd_tabs = "Publish B|Store A|Hand off A|Finish MMA|Load D|Reuse D" | split: "|" %}
+{% assign fd_title = "Trace a Blackwell tile handoff" %}
+{% endif %}
+{% endif %}
+
+<figure class="fd fd--{{ include.diagram }}" aria-labelledby="fd-title-{{ include.diagram }}" markdown="0">
+  <figcaption id="fd-title-{{ include.diagram }}">{{ fd_title }}</figcaption>
+  <fieldset class="fd-picker">
+    <legend class="fd-hint">
+    {% if include.diagram == "evolution" %}
+      {% if fd_lang == "zh" %}选择架构，查看一条代表性 GEMM 路径。{% else %}Choose an architecture to trace one representative GEMM path.{% endif %}
+    {% else %}
+      {% if fd_lang == "zh" %}先看数据和信号流向，再选择步骤查看对应的 PTX 伪代码。{% else %}Trace the data and signals, then choose a step to inspect its PTX pseudocode.{% endif %}
+    {% endif %}
+    </legend>
+    {% if include.diagram == "handoff" %}
+    <input class="fd-radio fd-select-0" type="radio" name="fd-handoff" id="fd-handoff-0" aria-controls="fd-view-handoff-0" checked>
+    <label class="fd-tab" for="fd-handoff-0">{% if fd_lang == "zh" %}总览{% else %}Overview{% endif %}</label>
+    {% endif %}
+    {% for tab in fd_tabs %}
+    <input class="fd-radio fd-select-{{ forloop.index }}" type="radio" name="fd-{{ include.diagram }}" id="fd-{{ include.diagram }}-{{ forloop.index }}" aria-controls="fd-view-{{ include.diagram }}-{{ forloop.index }}"{% if include.diagram == "evolution" and forloop.first %} checked{% endif %}>
+    <label class="fd-tab" for="fd-{{ include.diagram }}-{{ forloop.index }}">{% if include.diagram == "handoff" %}<span class="fd-index">{{ forloop.index }}</span>{% endif %}{{ tab }}</label>
+    {% endfor %}
+    <div class="fd-views">
+    {% if include.diagram == "handoff" %}
+      <div id="fd-view-handoff-0" class="fd-view fd-view-0">
+        <b class="fd-map-title">{% if fd_lang == "zh" %}瓦片的数据路径{% else %}Tile data path{% endif %}</b>
+        <div class="fd-topology" role="img" aria-label="{% if fd_lang == 'zh' %}Tensor Core 读取共享内存中的 B 和 TMEM 中的 A，把累加值 D 写入 TMEM。尾声 warp 从 TMEM 加载 D 到寄存器。{% else %}The Tensor Core reads B from shared memory and A from TMEM, then accumulates D in TMEM. Epilogue warps load D into registers.{% endif %}">
+          <div class="fd-operands">
+            <div class="fd-chip"><b>SMEM</b><span>{% if fd_lang == "zh" %}操作数 B{% else %}Operand B{% endif %}</span></div>
+            <div class="fd-chip"><b>TMEM</b><span>{% if fd_lang == "zh" %}操作数 A{% else %}Operand A{% endif %}</span></div>
+          </div>
+          <div class="fd-chip fd-unit fd-core"><b>Tensor Core</b><span>tcgen05.mma</span></div>
+          <div class="fd-chip fd-unit"><b>TMEM</b><span>{% if fd_lang == "zh" %}累加值 D{% else %}Accumulator D{% endif %}</span></div>
+          <div class="fd-chip fd-unit fd-register"><b>{% if fd_lang == "zh" %}尾声寄存器{% else %}Epilogue registers{% endif %}</b><span>tcgen05.ld</span></div>
+        </div>
+        <b class="fd-map-title">{% if fd_lang == "zh" %}角色间的 barrier 信号{% else %}Barrier signals between roles{% endif %}</b>
+        <div class="fd-swim" role="img" aria-label="{% if fd_lang == 'zh' %}生产者通过 ready 通知 MMA 发起线程可以使用 A。MMA 完成后，commit 通过 full 通知尾声 warp。尾声 warp 读完 D 后，通过 empty 通知 MMA 发起线程可以复用 D。{% else %}Producers signal ready to the MMA issuer. MMA completion signals full to the epilogue warps. After reading D, epilogue warps signal empty back to the MMA issuer.{% endif %}">
+          <b>{% if fd_lang == "zh" %}生产者 P{% else %}Producers P{% endif %}</b>
+          <b>{% if fd_lang == "zh" %}发起线程 M{% else %}MMA issuer M{% endif %}</b>
+          <b>{% if fd_lang == "zh" %}尾声线程 E{% else %}Epilogue E{% endif %}</b>
+          <div class="fd-signal fd-ready"><span>ready</span></div>
+          <div class="fd-signal fd-full"><span>full</span></div>
+          <div class="fd-signal fd-return"><span>empty</span></div>
+        </div>
+        <p class="fd-note">{% if fd_lang == "zh" %}实线传送瓦片，虚线传送同步信号。ready 交出 A；MMA 的 commit 在计算完成后触发 full；尾声读完后用 empty 交回 D 的存储空间。{% else %}Solid arrows carry tile data. Dashed arrows carry synchronization signals. The ready signal hands off A, MMA completion triggers full, and empty releases D for reuse.{% endif %}</p>
+      </div>
+    {% endif %}
+    {% for tab in fd_tabs %}
+      {% if include.diagram == "evolution" %}
+        {% if fd_lang == "zh" %}
+          {% assign role1 = "搬运输入" %}{% assign role2 = "发起乘加" %}{% assign role3 = "保存累加值" %}
+        {% else %}
+          {% assign role1 = "Stage operands" %}{% assign role2 = "Issue MMA" %}{% assign role3 = "Hold accumulators" %}
+        {% endif %}
+        {% case forloop.index %}
+        {% when 1 %}
+          {% assign op1 = "cp.async" %}{% assign op2 = "mma.sync" %}{% assign op3 = "D" %}
+          {% if fd_lang == "zh" %}
+            {% assign unit1 = "参与拷贝的线程" %}{% assign unit2 = "整个 warp" %}{% assign unit3 = "线程寄存器" %}
+            {% assign note = "各 lane 发起自己的拷贝，把数据送入共享内存。一个 warp 协同执行 MMA，各 lane 在寄存器中持有结果片段。" %}
+          {% else %}
+            {% assign unit1 = "Copying lanes" %}{% assign unit2 = "One warp" %}{% assign unit3 = "Lane registers" %}
+            {% assign note = "Participating lanes issue their own copies into shared memory. A warp executes the MMA collectively, and each lane holds a fragment of the result in registers." %}
+          {% endif %}
+        {% when 2 %}
+          {% assign op1 = "TMA" %}{% assign op2 = "wgmma.mma_async" %}{% assign op3 = "D" %}
+          {% if fd_lang == "zh" %}
+            {% assign unit1 = "发起 TMA 的线程" %}{% assign unit2 = "计算 warpgroup" %}{% assign unit3 = "线程寄存器" %}
+            {% assign note = "一个生产者线程可发起整块数据的 TMA 加载。四个 warp 组成的 warpgroup 协同执行 WGMMA，累加值分布在参与线程的寄存器中。" %}
+          {% else %}
+            {% assign unit1 = "TMA issuer" %}{% assign unit2 = "Compute warpgroup" %}{% assign unit3 = "Lane registers" %}
+            {% assign note = "One producer thread can launch a TMA tile load. Four warps execute WGMMA together, with the accumulators distributed across the participating threads’ registers." %}
+          {% endif %}
+        {% when 3 %}
+          {% assign op1 = "TMA" %}{% assign op2 = "tcgen05.mma" %}{% assign op3 = "TMEM → tcgen05.ld" %}
+          {% if fd_lang == "zh" %}
+            {% assign unit1 = "发起 TMA 的线程" %}{% assign unit2 = "发起 MMA 的线程" %}{% assign unit3 = "张量内存" %}
+            {% assign note = "在这条单 CTA 路径中，一个指定线程发起 MMA。结果写入 TMEM，尾声阶段的 warp 再协同把结果读入寄存器。" %}
+          {% else %}
+            {% assign unit1 = "TMA issuer" %}{% assign unit2 = "MMA issuer" %}{% assign unit3 = "Tensor memory" %}
+            {% assign note = "In this single-CTA path, one designated thread issues the MMA. The result lands in TMEM, and epilogue warps collectively load it into registers." %}
+          {% endif %}
+        {% endcase %}
+      {% else %}
+        {% case forloop.index %}
+        {% when 1 %}
+          {% assign op1 = "st.shared" %}{% assign op2 = "fence.proxy.async" %}{% assign op3 = "B descriptor" %}
+          {% if fd_lang == "zh" %}
+            {% assign unit1 = "写 B 的线程" %}{% assign unit2 = "共享内存 B" %}{% assign unit3 = "MMA 的异步读取" %}{% assign note = "普通 shared store 经过 generic proxy。每个写线程执行跨 proxy fence，再由 CTA 中所有线程会合，然后发起 MMA 的线程才可交付 B 的描述符。" %}
+          {% else %}
+            {% assign unit1 = "Writers of B" %}{% assign unit2 = "B in shared memory" %}{% assign unit3 = "Async MMA reads" %}{% assign note = "The shared stores use the generic proxy. Each writer fences its stores across proxies. All CTA threads then rendezvous before the MMA issuer supplies B’s descriptor." %}
+          {% endif %}
+          {% capture snippet %}if (writes_B) {
+  st.shared [B_lane], b;
+  fence.proxy.async.shared::cta;
+}
+bar.sync 0;{% endcapture %}
+        {% when 2 %}
+          {% assign op1 = "registers" %}{% assign op2 = "tcgen05.st" %}{% assign op3 = "wait::st" %}
+          {% if fd_lang == "zh" %}
+            {% assign unit1 = "生产者 warp" %}{% assign unit2 = "TMEM 中的 A" %}{% assign unit3 = "写操作完成" %}{% assign note = "warp 一致执行 store 和 wait。每个线程等自己此前的 TMEM store 完成，再参与 ready 交接。" %}
+          {% else %}
+            {% assign unit1 = "Producer warps" %}{% assign unit2 = "A in TMEM" %}{% assign unit3 = "Store complete" %}{% assign note = "The warp executes the store and wait together. Each thread waits for its own prior TMEM stores to complete before participating in the ready handoff." %}
+          {% endif %}
+          {% capture snippet %}tcgen05.st.sync.aligned… [A], {a};
+tcgen05.wait::st.sync.aligned;{% endcapture %}
+        {% when 3 %}
+          {% assign op1 = "before_thread_sync" %}{% assign op2 = "ready" %}{% assign op3 = "after_thread_sync" %}
+          {% if fd_lang == "zh" %}
+            {% assign unit1 = "生产者 warp" %}{% assign unit2 = "阶段 barrier" %}{% assign unit3 = "MMA 发起线程" %}{% assign note = "生产者将先前的 tcgen05 操作排在 ready 信号之前。发起线程等到对应阶段完成，再让后续 MMA 排在这次等待之后。" %}
+          {% else %}
+            {% assign unit1 = "Producer warps" %}{% assign unit2 = "Phase barrier" %}{% assign unit3 = "MMA issuer" %}{% assign note = "Producers order their earlier tcgen05 operations before signaling ready. The issuer waits for that phase and orders its next MMA after the successful wait." %}
+          {% endif %}
+          {% capture snippet %}P: tcgen05.fence::before_thread_sync;
+P: arrive(ready);
+M: wait(ready, phase_r);
+M: tcgen05.fence::after_thread_sync;{% endcapture %}
+        {% when 4 %}
+          {% assign op1 = "tcgen05.mma" %}{% assign op2 = "commit → full" %}{% assign op3 = "after_thread_sync" %}
+          {% if fd_lang == "zh" %}
+            {% assign unit1 = "MMA 发起线程" %}{% assign unit2 = "完成通知" %}{% assign unit3 = "尾声 warp" %}{% assign note = "同一个线程发起 MMA 和 commit。被跟踪的操作完成后，full 才收到 arrival。尾声线程等到该阶段，并用 after fence 排序后续 TMEM 读取。tcgen05.cp 也可由 commit 跟踪。" %}
+          {% else %}
+            {% assign unit1 = "MMA issuer" %}{% assign unit2 = "Completion signal" %}{% assign unit3 = "Epilogue warps" %}{% assign note = "The same thread issues the MMA and commit. Completion of the tracked work triggers an arrival on full. Epilogue threads wait for that phase and order their TMEM loads after it. A commit can also track tcgen05.cp." %}
+          {% endif %}
+          {% capture snippet %}M: tcgen05.mma… [D], [A], B_desc, …;
+M: tcgen05.commit…mbarrier::arrive::one [full];
+E: wait(full, phase_f);
+E: tcgen05.fence::after_thread_sync;{% endcapture %}
+        {% when 5 %}
+          {% assign op1 = "D" %}{% assign op2 = "tcgen05.ld" %}{% assign op3 = "wait::ld" %}
+          {% if fd_lang == "zh" %}
+            {% assign unit1 = "TMEM 累加区" %}{% assign unit2 = "尾声 warp" %}{% assign unit3 = "寄存器中可用" %}{% assign note = "warp 一致执行 load 和 wait。每个线程等自己的 TMEM load 完成，才能使用寄存器中的结果或交出 D 的存储空间。" %}
+          {% else %}
+            {% assign unit1 = "TMEM accumulator" %}{% assign unit2 = "Epilogue warps" %}{% assign unit3 = "Registers ready" %}{% assign note = "The warp executes the load and wait together. Each thread waits for its own TMEM loads before using the register result or releasing the storage for D." %}
+          {% endif %}
+          {% capture snippet %}tcgen05.ld.sync.aligned… {d}, [D];
+tcgen05.wait::ld.sync.aligned;{% endcapture %}
+        {% when 6 %}
+          {% assign op1 = "before_thread_sync" %}{% assign op2 = "empty" %}{% assign op3 = "after_thread_sync" %}
+          {% if fd_lang == "zh" %}
+            {% assign unit1 = "尾声 warp" %}{% assign unit2 = "阶段 barrier" %}{% assign unit3 = "下一次 MMA" %}{% assign note = "尾声线程读完 D，按序发出 empty 信号。发起线程等到该阶段，再将下一次写 D 的 MMA 排在等待之后，避免覆写仍在使用的累加值。" %}
+          {% else %}
+            {% assign unit1 = "Epilogue warps" %}{% assign unit2 = "Phase barrier" %}{% assign unit3 = "Next MMA" %}{% assign note = "After reading D, epilogue threads order their reads before signaling empty. The issuer waits for that phase, then orders the next MMA after it so it can reuse D safely." %}
+          {% endif %}
+          {% capture snippet %}E: tcgen05.fence::before_thread_sync;
+E: arrive(empty);
+M: wait(empty, phase_e);
+M: tcgen05.fence::after_thread_sync;{% endcapture %}
+        {% endcase %}
+      {% endif %}
+      <div id="fd-view-{{ include.diagram }}-{{ forloop.index }}" class="fd-view fd-view-{{ forloop.index }}" role="group" aria-labelledby="fd-label-{{ include.diagram }}-{{ forloop.index }}">
+        <strong class="fd-view-title" id="fd-label-{{ include.diagram }}-{{ forloop.index }}">{{ tab }}</strong>
+        {% if include.diagram == "evolution" %}{% capture fd_lanes %}<span class="fd-glyph" aria-hidden="true"><i></i><i></i><i></i><i></i></span>{% endcapture %}{% endif %}
+        <ol class="fd-path">
+          <li>{% if include.diagram == "evolution" %}<small>{{ role1 }}</small>{{ fd_lanes }}{% endif %}<b>{{ unit1 }}</b><code>{{ op1 }}</code></li>
+          <li>{% if include.diagram == "evolution" %}<small>{{ role2 }}</small>{{ fd_lanes }}{% endif %}<b>{{ unit2 }}</b><code>{{ op2 }}</code></li>
+          <li>{% if include.diagram == "evolution" %}<small>{{ role3 }}</small>{{ fd_lanes }}{% endif %}<b>{{ unit3 }}</b><code>{{ op3 }}</code></li>
+        </ol>
+        {% if include.diagram == "handoff" %}<pre class="fd-code"><code>{{ snippet | escape }}</code></pre>{% endif %}
+        <p class="fd-note">{{ note }}</p>
+      </div>
+    {% endfor %}
+    </div>
+  </fieldset>
+  {% if include.diagram == "evolution" %}
+  <p class="fd-key">{% if fd_lang == "zh" %}每排细格表示一个 warp；深色格标出参与的 lane。图中单个发起 lane 的位置仅作示意。{% else %}Each strip represents a warp. Dark marks show participating lanes. The position of a single issuer is illustrative.{% endif %}</p>
+  {% else %}
+  <p class="fd-key">{% if fd_lang == "zh" %}P 写入 A，M 发起 MMA，E 读取 D。三个 barrier 均已初始化并位于共享内存。ready 和 empty 对参与发信号的线程计数；full 等待一次 commit 通知。每次 wait 检查对应阶段。{% else %}P writes A, M issues MMA, and E reads D. The three barriers are initialized in shared memory. The ready and empty barriers count participating signalers. The full barrier expects one commit arrival. Each wait checks the matching phase.{% endif %}</p>
+  {% endif %}
+</figure>
+{% endif %}

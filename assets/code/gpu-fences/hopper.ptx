@@ -1,0 +1,53 @@
+// Compile-only: valid matrix descriptors, distributed output addressing, and launch setup are omitted.
+// ptxas -arch=sm_90a hopper.ptx -o hopper.cubin
+// cuobjdump --dump-sass hopper.cubin
+.version 9.0
+.target sm_90a
+.address_size 64
+
+.visible .entry warpgroup_mma(
+    .param .u64 a_descriptor,
+    .param .u64 b_descriptor,
+    .param .u64 output_addr
+) {
+    .reg .u64 a_desc, b_desc, output;
+    .reg .f32 d<4>;
+    .reg .pred accumulate;
+    ld.param.u64 a_desc, [a_descriptor];
+    ld.param.u64 b_desc, [b_descriptor];
+    ld.param.u64 output, [output_addr];
+    setp.ne.u32 accumulate, 0, 0;
+
+    wgmma.fence.sync.aligned;
+    wgmma.mma_async.sync.aligned.m64n8k16.f32.f16.f16
+        {d0, d1, d2, d3}, a_desc, b_desc, accumulate, 1, 1, 0, 0;
+    wgmma.commit_group.sync.aligned;
+    wgmma.wait_group.sync.aligned 0;
+    st.global.f32 [output], d0;
+    ret;
+}
+
+// One lane per participating warp issues a TMA load. The tensor map, shared tile,
+// and initialized mbarrier stand in for state supplied by a complete pipeline.
+.visible .entry tensor_load(
+    .param .u64 tensor_map,
+    .param .s32 coordinate,
+    .param .u32 shared_tile,
+    .param .u32 shared_barrier
+) {
+    .reg .pred issuer;
+    .reg .u64 map;
+    .reg .s32 x;
+    .reg .u32 tile, bar_addr;
+    ld.param.u64 map, [tensor_map];
+    ld.param.s32 x, [coordinate];
+    ld.param.u32 tile, [shared_tile];
+    ld.param.u32 bar_addr, [shared_barrier];
+
+    elect.sync _|issuer, 0xffffffff;
+    @!issuer bra done;
+    cp.async.bulk.tensor.1d.shared::cluster.global.mbarrier::complete_tx::bytes
+        [tile], [map, {x}], [bar_addr];
+done:
+    ret;
+}

@@ -1,0 +1,467 @@
+# NVIDIA B300（Blackwell Ultra / `sm_103a`）Fence 与同步机制全景技术报告
+
+> **实测与文献基准**
+> - **目标架构与编译验证**：本文所有 SASS 指令与记分牌控制码均在本机使用 `CUDA 13.2`（`ptxas V13.2.86 -arch=sm_103a -O3` + `nvdisasm -c -hex`）实测生成并人工解码控制码（`WR`/`RD`/`WAIT` 记分牌位）。实测确认 **B300（`sm_103a`）与 B200（`sm_100a`）** 在所有 Fence / Barrier / `tcgen05` 同步指令的 SASS 下沉上完全一致（同属 Blackwell `sm_100f`/`sm_103f` 家族）。
+> - **权威依据**：[NVIDIA PTX ISA 9.5 官方文档](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html)（第 8 章 Memory Consistency Model、§9.7.15.4 `membar/fence`、§9.7.15.17 `tensormap.cp_fenceproxy`、§9.7.18.6–9.7.18.12 `tcgen05`）、**GPIDL UTC 硬件指令说明**（§6–§12）、[Yifan Yang《GPU Memory Consistency Model》](https://yang-yifan.github.io/blogs/memory_model/memory_model.html) 及飞书资料《盘点 NVIDIA GPU 各种不同的 fence》与 `tcgen05-sync` 联动示例。
+
+---
+
+## 一、建立心智模型：为什么 B300 上有这么多 Fence？
+
+在现代 NVIDIA GPU（Hopper / Blackwell）中，仅靠 `bar.sync` / `__syncthreads()` 已无法写出功能正确且高性能的内核。每一条 Fence 或同步指令本质上是在回答四个正交维度的问题：
+
+1. **Execution Order（执行序）vs. Memory Order（内存序）**：
+   - 执行序保证“线程 B 在线程 A 执行完某条指令之后才执行后续指令”（例如 `mbarrier.arrive.relaxed` + `mbarrier.try_wait.relaxed`）；
+   - **但执行序本身不保证内存可见性**——线程 A 的写可能还停留在 LSU 写缓冲、L1 Cache 或独立协处理器通路中，线程 B 可能读到旧值。必须配合 Fence 或带 `release`/`acquire` 语义的同步原语建立内存序。
+2. **Scope（线程作用域）**：同步关系覆盖的线程集合——`.cta`（单 SM 内同 CTA） < `.cluster`（同 Cluster 多 SM） < `.gpu`（整张 GPU） < `.sys`（跨 GPU/CPU）。作用域越大，硬件代价越高。
+3. **State Space（状态空间）**：内存序约束的对象所在存储层级——寄存器堆（RF）、**TMEM（Tensor Memory，每 SM 256 KiB = 128 lane × 512 列 × 32-bit）**、`.shared::cta`（SMEM）、`.shared::cluster`（DSMEM）、`.global`（GMEM）。
+4. **Proxy（访存代理，PTX ISA 9.5 §8.6）**：不同硬件通路访问同一块物理内存时，在内存模型中属于不同 Proxy，彼此默认**不保序**，必须通过 Cross-Proxy Fence 桥接：
+   - **Generic Proxy**：CUDA Core 常规 `ld` / `st` / `atom` / `red` 及 `mbarrier` 自身状态访问；
+   - **Async Proxy**：TMA（`cp{.reduce}.async.bulk`）、`tcgen05.mma` / `tcgen05.cp` 对 SMEM 的异步访问（PTX §9.7.10.28.2、§9.7.18.6.5）；
+   - **Tensormap Proxy**：TMA 指令读取 128B TensorMap 描述符的专用缓存通路；
+   - **Alias Proxy**：不同虚拟地址映射同一物理地址时的别名访问；
+   - **Fabric Proxy**（PTX 9.3+，SM100+）：CFT Handle 跨机/Fabric 访问；
+   - **Readonly Proxy**：`ld.proxy::readonly` 只读路径。
+
+```mermaid
+flowchart LR
+    subgraph SM["Blackwell B300 SM 内部硬件通路与 Proxy 边界"]
+        direction TB
+        CC["CUDA Core / Warp (Generic Proxy)\nRF ↔ LSU (STG/LDG/STS/LDS) & TMEM 端口 (LDTM/STTM)"]
+        SMEM["SMEM / DSMEM\n(含 mbarrier 对象状态)"]
+        TMEM["TMEM (256 KiB)\n128 lane × 512 col"]
+        TMA["TMA 引擎 (Async & Tensormap Proxy)"]
+        UTC["5th-Gen Tensor Core / UTC (Async Proxy)\n硬件 FIFO: UTCHMMA / UTCCP / UTCSHIFT / UTCBAR"]
+        L2["L2 / GMEM / Fabric"]
+
+        CC <-->|"STS / LDS (Generic)"| SMEM
+        CC <-->|"LDTM (有 wr_sb) / STTM (无 wr_sb)"| TMEM
+        CC -->|"单线程发射进 UTC FIFO"| UTC
+        CC -->|"STG / LDG"| L2
+        SMEM <-->|"fence.proxy.async.shared::*"| TMA
+        SMEM -->|"fence.proxy.async.shared::cta"| UTC
+        TMEM <-->|"UTCHMMA / UTCCP 读写"| UTC
+        TMA <-->|"Bulk Copy"| L2
+        UTC -.->|"UTCBAR 完成后到达 mbarrier"| SMEM
+    end
+```
+
+---
+
+## 二、架构演进与 Fence 谱系溯源：Ampere → Hopper → Blackwell（B300）
+
+如果不看架构演进，B300 上十几种 Fence 看起来像是一堆零散的补丁；但只要把 **Ampere（`sm_80`）→ Hopper（`sm_90a`）→ Blackwell（`sm_100a`/`sm_103a`）** 的**指令发射形态（SIMT 逐线程 → Warpgroup 集体 → 单线程标量 Uniform）**与**累加器存储位置（RF → RF → 独立 TMEM）**连成一条线，就能一眼看透**每一类 Fence 到底从哪里来、为了解决哪一代硬件新增的矛盾**。
+
+### 2.1 三代架构执行范式演进（为什么 Warp 分工越来越细，标量指令越来越多？）
+
+```mermaid
+flowchart LR
+    subgraph AMP["Ampere (sm_80 / A100)\n同 Warp 内 num_stages 软件流水线"]
+        direction TB
+        A1["所有 Warps 既搬运又计算\n32 线程齐发 LDGSTS (cp.async)\n32 线程齐发 HMMA (mma.sync)"]
+        A2["累加器 D 在每线程 RF (vreg)\nSMEM 分 num_stages 环形缓冲"]
+        A3["同步: LDGDEPBAR + DEPBAR.LE\n+ BAR.SYNC (纯 Generic Proxy)"]
+        A1 --> A2 --> A3
+    end
+
+    subgraph HOP["Hopper (sm_90a / H100)\nTMA 标量化 → 双角色 Warp Specialization"]
+        direction TB
+        H1["Producer Warp (1 warp, 1 elected thread)\n标量发射 TMA (ELECT + UBLKCP/UTMALDG)"]
+        H2["Consumer Warpgroups (4 warps = 128t)\n集体异步发射 HGMMA (wgmma)\n累加器 D 仍在 128 线程 RF (需 setmaxnreg)"]
+        H3["同步: mbarrier + fence.proxy.async\n+ WARPGROUP.ARRIVE / DEPBAR"]
+        H1 --> H2 --> H3
+    end
+
+    subgraph BLK["Blackwell (sm_100a/sm_103a / B200·B300)\nTMA + UTCMMA 全标量化 + TMEM → 3-4 角色彻底解耦"]
+        direction TB
+        B1["TMA Warp (1 elected thread)\n标量发射 UBLKCP/UTMALDG (GMEM→SMEM)"]
+        B2["MMA Warp (1 elected thread, 可驱动 2-CTA)\n标量发射 UTCHMMA/UTCCP/UTCBAR (SMEM→TMEM)"]
+        B3["Epilogue/Softmax Warpgroup (4 warps)\nLDTM/STTM 读写 256KiB TMEM ↔ RF"]
+        B4["同步: UTCBAR + FENCE.VIEW.ASYNC.T\n+ LDTM WR=SBx + before/after_thread_sync"]
+        B1 --> B2 --> B3 --> B4
+    end
+
+    AMP ==>|"引入 TMA 标量引擎\nAsync/Tensormap Proxy\nCluster & setmaxnreg"| HOP
+    HOP ==>|"累加器移入 TMEM\nMMA 彻底标量化 (UR)\n单线程跨 Warp/2-CTA 驱动"| BLK
+```
+
+#### 三代架构核心对比（附本机 `CUDA 13.2` 实测 `sm_80` / `sm_90a` / `sm_103a` SASS）
+
+| 维度 | Ampere（`sm_80` / A100） | Hopper（`sm_90a` / H100） | Blackwell（`sm_100a` B200 / `sm_103a` B300） |
+| :--- | :--- | :--- | :--- |
+| **主流流水线形态** | **同批 Warp 内分 `num_stages` 软件流水线**（CUTLASS 2.x）：所有 warp 既做 GMEM→SMEM 拷贝又做 MMA，靠多 stage SMEM 环形队列掩盖延迟 | **双角色 Producer-Consumer Warp Specialization**（CUTLASS 3.x / FA3）：1 个 Producer Warp 专门做 TMA，1–2 个 Consumer Warpgroups（各 4 warps）专门做 WGMMA + Epilogue | **3–4 角色彻底解耦流水线**（CUTLASS 4.x / FA4）：TMA Warp（1 线程）、MMA/UTC Issue Warp（1 线程）、Epilogue/Softmax Warpgroup（4 warps）、可选 Scheduler/Alloc Warp |
+| **数据搬运指令（GMEM→SMEM）** | `cp.async` → **`LDGSTS.E.128`**<br>逐线程 SIMT 发射（32 线程都要算地址），属于 **Generic Proxy** | `cp.async.bulk{.tensor}` → **`@P0 ELECT P1` + `UBLKCP.S.G` / `UTMALDG`**<br>**单线程标量（`UR`）发射**，进入 **Async Proxy** | 同 Hopper（`ELECT` + `UBLKCP` / `UTMALDG`），并扩展 2-CTA multicast 与新格式 |
+| **矩阵乘指令** | `mma.sync` → **`HMMA`**<br>Warp 级（32 线程）同步 SIMT 指令 | `wgmma.mma_async` → **`HGMMA ... gsb0`**<br>**Warpgroup 级（4 warps = 128 线程）集体异步**指令 | `tcgen05.mma` → **`@P0 ELECT P1` + `UTCHMMA`**（含 `UTCCP`/`UTCSHIFT`/`UTCBAR`）<br>**彻底变成单线程标量（`UR`）异步指令**，甚至 1 线程驱动 2 个 SM（`cta_group::2`） |
+| **累加器 `C/D` 位置** | 32 线程的逐线程寄存器堆（vreg `R`） | 128 线程的逐线程寄存器堆（vreg `R`）→ 必须靠 `setmaxnreg` 从 Producer 抠寄存器给 Consumer | **SM 专用 256 KiB TMEM**（128 lane × 512 列）→ MMA 不再占用逐线程 vreg，大幅缓解寄存器压力 |
+| **为什么分工必须演进？** | `LDGSTS` 和 `HMMA` 都要 32 线程齐发，且无 `setmaxnreg`，拆 Producer/Consumer 反而浪费发射槽与寄存器 | TMA 标量化后 1 个低寄存器 Producer Warp 就能喂饱整块 SM，但 WGMMA 仍绑死 4 个 Consumer Warps 守着 RF 累加器 | **UTCMMA 也标量化了**！MMA 发射只需 1 个 warp 里的 1 个线程（只占极少 `UR`），4 个 Epilogue/Softmax warps 彻底从 MMA 发射中解放，专心做 `LDTM`/`STTM` 和 CUDA Core 算子 |
+| **核心同步 SASS** | `LDGDEPBAR` + `DEPBAR.LE SB0, N` + `BAR.SYNC` | `WARPGROUP.ARRIVE` + `WARPGROUP.DEPBAR.LE gsb0, N` + `SYNCS` + `FENCE.VIEW.ASYNC.S` + `UCGABAR` | **`UTCBAR`** + **`FENCE.VIEW.ASYNC.T`** + **`LDTM [WR=SBx]` / `[WAIT=SBx]`** + 编译期 `before/after_thread_sync` + `SYNCS` + `FENCE.VIEW.ASYNC.{S,G}` |
+
+> [!NOTE]
+> **从 SASS 一眼看懂 Blackwell 的“全标量化（Uniform/Scalar）”本质**：
+> 实测 `sm_103a` 汇编可以发现，Blackwell 上 TMA（`cp.async.bulk`）与 UTC（`tcgen05.mma`/`cp`/`shift`/`commit`）的底层发射模式完全同构——全部先通过 `@P0 ELECT P1, URZ, PT` 选出 1 条线程，再消费统一寄存器 `UR` 发射单条 `U`-前缀标量异步指令（`UBLKCP` / `UTMALDG` / `UTCHMMA` / `UTCCP` / `UTCSHIFT` / `UTCBAR`）。
+> - 在 **Ampere**，没有 Async Proxy，也没有跨 Warp 异步协处理器，所以只需要 `LDGDEPBAR`/`DEPBAR` + `BAR.SYNC`；
+> - 在 **Hopper**，TMA 标量化并引入 **Async Proxy / Cluster / Tensormap**，但 WGMMA 仍由 Consumer 4-warp 自己发自己等（`WARPGROUP.ARRIVE` / `WARPGROUP.DEPBAR.LE`）；
+> - 在 **Blackwell**，连 MMA 都变成独立单线程异步发射、且结果落在独立 **TMEM** 里供另外 4 个 Epilogue warps 消费——**发射者（M 线程）与数据读写者（P/E warps）彻底分家**！因此 Hopper 的 `wgmma.fence` / `wgmma.wait_group` 全部退出历史舞台，演变为 Blackwell 的 5 种 `tcgen05` 同步机制！
+
+---
+
+### 2.2 每一类 Fence 来自哪里？（PTX ISA 版本 × 目标架构 × 历史动因全谱系）
+
+下表按时间与架构演进，标明 B300 上你见到的**每一条 Fence / 同步原语的精确来源**（均核对自 PTX ISA 9.5 官方 *PTX ISA Notes / Target ISA Notes*）：
+
+| 诞生时代 / 架构 | PTX ISA 版本 | 引入的 Fence / 同步原语 | 硬件动因（为什么这一代必须新增它？） |
+| :--- | :---: | :--- | :--- |
+| **Tesla / Fermi**（早期 GPU） | PTX 1.4 / 2.0 | `membar.{cta, gl, sys}`、`bar.sync` | 早期弱内存序下最基础的线程块/全局/系统级内存屏障（`sm_70+` 起等价 `fence.sc`） |
+| **Volta（`sm_70`）** | PTX 6.0 | `fence.{acq_rel, sc}.{cta, gpu, sys}` | 正式建立 PTX 形式化 Memory Consistency Model（引入 Scope 与 Release-Acquire 轻量栅栏） |
+| **Ampere（`sm_80`）** | PTX 7.0 | `cp.async.{commit_group, wait_group, wait_all}`、`mbarrier.{init, arrive, test_wait}`（CTA 版） | 引入硬件异步拷贝 `LDGSTS`（仍在 Generic Proxy），需要轻量级多-stage 流水线计数等待（`LDGDEPBAR`/`DEPBAR`）与分阶段屏障 |
+| **Ampere+（`sm_70+`）** | PTX 7.5 | `fence.proxy.alias` / `membar.proxy.alias` | 支持虚拟内存别名映射同一物理地址时的跨别名一致性 |
+| **Hopper（`sm_90` / `sm_90a`）** | PTX 7.8 | `.cluster` scope、`barrier.cluster.{arrive, wait}` | 引入 Thread Block Cluster 与 DSMEM（跨 SM 共享内存），需要 Cluster 级会合与屏障 |
+| **Hopper（`sm_90` / `sm_90a`）** | PTX 8.0 | `fence.proxy.async`（`.shared::cta` / `.shared::cluster` / `.global`）、`fence.mbarrier_init.release.cluster`、增强版 `mbarrier`（`expect_tx` / `try_wait.parity`）、`wgmma.{fence, commit_group, wait_group}`、`setmaxnreg` | **TMA 与 WGMMA 诞生 → Async Proxy 独立成协处理器**！Generic Proxy 写入 SMEM 后必须通过 `fence.proxy.async`（`FENCE.VIEW.ASYNC.S`）对 TMA/Tensor Core 可见；动态寄存器重分配开启 Warp Specialization |
+| **Hopper（`sm_90`）** | PTX 8.1 | `st.async`（SASS：`STAS`） | Cluster 内 Push 模式写 DSMEM 同时自带 Cluster-scope DSMEM Release + mbarrier 到达，避免触发 `MEMBAR.ALL.GPU` |
+| **Hopper（`sm_90`）** | PTX 8.3 | `fence.proxy.tensormap::generic.{release, acquire}`、`tensormap.cp_fenceproxy` | 支持 Kernel 内动态改写 128B TMA TensorMap，需要失效 TMA 描述符缓存（`UTMACCTL.IV`）并冲刷 TMA 命令队列（`UTMACMDFLUSH`） |
+| **Blackwell（`sm_100a` B200 / `sm_103a` B300）** | **PTX 8.6** | **① `tcgen05` 五件套**：`tcgen05.fence::{before,after}_thread_sync`、`tcgen05.wait::{ld,st}`、`tcgen05.commit`<br>**② 精细化通用 Fence**（回溯支持 `sm_90+`）：`fence.{acquire,release}`、`.sync_restrict::shared::{cta,cluster}`、`fence.proxy.async::generic.{release,acquire}.sync_restrict::...` | **① TMEM + 单线程标量 UTCMMA/UTCCP** 彻底解耦发射线程与读写 Warpgroup，需要专用的 TMEM 写栅栏（`FENCE.VIEW.ASYNC.T`）、读记分牌等待、异步 `UTCBAR` 及编译器防重排屏障；<br>**② 消除 Cluster Fence 退化为 `MEMBAR.ALL.GPU` + `CCTL.IVALL` 的性能悬崖** |
+| **Blackwell Ultra（`sm_103f`）及后续家族** | PTX 8.8 / 9.0 | 架构族目标 `sm_100f` / `sm_103f`（B300）推广 `tcgen05`；PTX 9.x 明确补充同 warp `tcgen05.ld/st` 互访进 §9.7.18.6.2 Pipelined 列表 | 跨同族芯片二进制兼容与 `tcgen05` 内存一致性模型细化 |
+| **Blackwell NVL / 下一代扩展** | PTX 9.3 – 9.5 | `fence.proxy.{generic::fabric, fabric::generic, fabric::fabric}.alias.{release,acquire}.sys`（9.3，SM100+）；`fence.proxy.async::generic.release.sync_restrict::shared::cluster::read.cluster`、`fence.proxy.alias.{acquire,release}`、`tcgen05.commit.sync_restrict::shared::read::mma::a`（9.4，后项需 `sm_107f+`）；`fence.alias.sync_restrict::read.release.sys`（9.5） | 面向 NVLink Fabric 统一内存域与极细粒度“仅释放读操作”（如只等 MMA 读完 SMEM 中 A 矩阵就复用缓冲区，不等整个 MMA 写完 D）的极致重叠 |
+
+---
+
+## 三、B300（`sm_103a`）全量 Fence 与同步机制总表（PTX → 实测 SASS）
+
+### 3.1 Generic 线程内存栅栏、传统 `membar` 与限定作用域 Fence
+
+| 分类 | PTX 指令 | B300（`sm_103a`）实测 SASS | 硬件在做什么 | 典型使用场景 |
+| :--- | :--- | :--- | :--- | :--- |
+| **CTA 级 Fence** | `fence.release.cta`<br>`fence.acq_rel.cta` | `MEMBAR.ALL.CTA`（`acq_rel` 附 `NOP`） | 排空本线程对 SMEM/L1 的挂起写，保证对同 CTA 线程可见（不刷 L1） | 同 CTA 内配合 `mbarrier.relaxed` 做 Producer-Consumer 发布 |
+| **CTA 级 Acquire** | `fence.acquire.cta` | `NOP`（依赖前序 `LD` 记分牌） | 同 CTA 共享同一 SM 的 L1/SMEM，仅需保证读后序不被重排，无需 `CCTL.IVALL` | 同 CTA 内 `mbarrier.try_wait.relaxed` 之后获取数据 |
+| **Cluster/GPU 级 Release** | `fence.release.cluster`<br>`fence.release.gpu` | `MEMBAR.ALL.GPU`<br>`ERRBAR`<br>`CGAERRBAR` | 排空写缓冲至 L2 / CGA（Cluster 互连），并等待异步错误屏障；**不执行 `CCTL.IVALL`** | 跨 CTA/Cluster/SM 发布 GMEM 或通用 DSMEM 写入（`st` 后、`arrive`/flag 前） |
+| **Cluster/GPU 级 Acquire** | `fence.acquire.cluster`<br>`fence.acquire.gpu` | `CCTL.IVALL [WAIT=SB0..5]` | 等待全部 6 组记分牌完成，并**使本 SM L1 Cache 全部失效**，确保后续读穿透到 L2 拿新值；**无需 `MEMBAR`** | 跨 CTA/SM 观察到 flag/barrier 后，保证后续 `ld.global` 不命中陈旧 L1 |
+| **Cluster/GPU 级 Acq-Rel** | `fence.acq_rel.cluster`<br>`fence.acq_rel.gpu` | `MEMBAR.ALL.GPU`<br>`ERRBAR`<br>`CGAERRBAR`<br>`CCTL.IVALL` | Release（排空到 L2/CGA）+ Acquire（L1 全失效）叠加，开销大 | 双向屏障；**注意 `.cluster` 默认下沉成 `.GPU` 级！** |
+| **Sys 级 Fence** | `fence.release.sys`<br>`fence.acquire.sys`<br>`fence.acq_rel.sys` | Release: `MEMBAR.ALL.SYS; ERRBAR; CGAERRBAR`<br>Acquire: `CCTL.IVALL [WAIT=SB0..5]`<br>Acq-Rel: 两者合并 | 排空写至系统一致性点（PCIe/NVLink/CPU 可见）或失效 L1 | 多 GPU NVLink 通信、GPU-CPU 异构无锁队列 |
+| **顺序一致 / 老式 `membar`** | `fence.sc.{cta,cluster,gpu,sys}`<br>`membar.{cta,gl,sys}` | `MEMBAR.SC.{CTA,GPU,SYS}`<br>（`cluster/gpu/sys` 另带 `ERRBAR; CGAERRBAR; CCTL.IVALL`） | 建立全局 SC 全序（PTX §9.7.15.4：`sm_70+` 上 `membar` 等价 `fence.sc`） | 极少数需要严格 Dekker/Peterson 顺序一致性的算法（性能最重） |
+| **SMEM/DSMEM 限定 Cluster Fence（SOL 关键！）** | `fence.release.sync_restrict::shared::cta.cluster` | `MEMBAR.ALL.CTA`<br>`FENCE.VIEW.ASYNC.S` | **只约束本 CTA SMEM 对 Cluster 可见，不约束 GMEM！彻底避开 `MEMBAR.ALL.GPU` 与 `CCTL.IVALL`** | Cluster 内 **Pull 模式**规约（Producer 写本地 SMEM，Consumer 跨 SM 读 DSMEM） |
+| **DSMEM 限定 Acquire（SOL 关键！）** | `fence.acquire.sync_restrict::shared::cluster.cluster` | `NOP` | DSMEM 访存不经易失陈旧的 L1 数据缓存，Acquire 无需 `CCTL.IVALL` 也无需 `MEMBAR` | 配合 `st.async` 或上述 `release.sync_restrict` 在 Cluster Consumer 侧零成本获取 |
+| **mbarrier 初始化发布** | `fence.mbarrier_init.release.cluster` | 独立 probe 为 `NOP`（随前序 `SYNCS.EXCH.64` 调度约束） | 将先前的 `mbarrier.init` 初始化状态发布到 Cluster 作用域（仅约束初始化操作） | `mbarrier.init` 后、首次 `barrier.cluster.arrive.relaxed` 通知其他 CTA 前 |
+
+> [!TIP]
+> **B300 性能避坑（来自实测 SASS 对比）**：
+> 1. `fence.acq_rel.cluster` 在 `sm_103a` 上直接退化成 `MEMBAR.ALL.GPU + ERRBAR + CGAERRBAR + CCTL.IVALL`，会清空整块 SM 的 L1 Cache！如果只是 Cluster 内通过 DSMEM 交换数据（不需要 GMEM 序），务必用 **`st.async` + `mbarrier.relaxed`** 或 **`fence.{release,acquire}.sync_restrict::shared::{cta,cluster}.cluster`**，可将 `MEMBAR.ALL.GPU` + `CCTL.IVALL` 降级为 `MEMBAR.ALL.CTA + FENCE.VIEW.ASYNC.S` / `NOP`！
+> 2. 能拆成单向 `fence.release.*`（无 `CCTL.IVALL`）和 `fence.acquire.*`（无 `MEMBAR`）时，不要盲目写 `fence.acq_rel.*`。
+
+---
+
+### 3.2 跨 Proxy 栅栏（`fence.proxy.*` 与 `tensormap.cp_fenceproxy`）
+
+| Proxy 方向 | PTX 指令 | B300（`sm_103a`）实测 SASS | 硬件在做什么 | 典型使用场景 |
+| :--- | :--- | :--- | :--- | :--- |
+| **Generic ↔ Async（全空间）** | `fence.proxy.async` | `MEMBAR.ALL.GPU`<br>`FENCE.VIEW.ASYNC.S` | 双向桥接 Generic 与 Async Proxy（覆盖所有状态空间） | 通用兜底（过重，生产核函数应显式限定状态空间） |
+| **Generic ↔ Async（本地 SMEM）** | `fence.proxy.async.shared::cta` | `MEMBAR.ALL.CTA`<br>`FENCE.VIEW.ASYNC.S` | 本线程内把 SMEM 写推到 Async 视图（TMA / `tcgen05.mma` / `tcgen05.cp` 可见） | ① CUDA Core 写 SMEM 后交由 TMA Store 写出；② Softmax 写 `P` 到 SMEM 后交由 `tcgen05.mma` / `tcgen05.cp` 消费 |
+| **Generic ↔ Async（Cluster DSMEM）** | `fence.proxy.async.shared::cluster` | `MEMBAR.ALL.GPU`<br>`FENCE.VIEW.ASYNC.S` | 约束 DSMEM 跨 Proxy 视图（**注意**：没有独立 `.scope`，本身不构成 Cluster 线程会合！） | 跨 CTA 的 Generic 写入 DSMEM 后交给 Async 引擎消费 |
+| **Generic ↔ Async（GMEM）** | `fence.proxy.async.global` | `FENCE.VIEW.ASYNC.G` | 在 GMEM 维度桥接 Generic 写与 TMA/Async 引擎读 | 同 GPU 内 CUDA Core 写 GMEM 后，后续由 TMA 从 GMEM 读取 |
+| **单向 Async::Generic（Cluster SMEM）** | `fence.proxy.async::generic.release.sync_restrict::shared::cta.cluster`<br>`fence.proxy.async::generic.acquire.sync_restrict::shared::cluster.cluster` | Release: `MEMBAR.ALL.CTA; FENCE.VIEW.ASYNC.S`<br>Acquire: `NOP` | 单向且仅限 shared 空间的跨 Proxy 同步，避开 `MEMBAR.ALL.GPU` 与 `CCTL.IVALL` | Cluster 级 `barrier.cluster.wait.acquire` 之后用 Async Proxy 观察远端 mbarrier/SMEM 状态（PTX 9.5 §9.7.15.4 Examples） |
+| **单向仅读释放（PTX 9.4+）** | `fence.proxy.async::generic.release.sync_restrict::shared::cluster::read.cluster` | *(PTX 9.4 新增，本机 CUDA 13.2 `ptxas` 最高 `.version 9.2` 暂未编入)* | 仅释放对 `.shared::cluster` 的读操作；**PTX 明确警告为非传递性（non-cumulative）** | 极细粒度释放远端 SMEM 读完信号 |
+| **Tensormap Release** | `fence.proxy.tensormap::generic.release.{cta,cluster,gpu,sys}` | `MEMBAR.ALL.GPU`<br>`ERRBAR`<br>`CGAERRBAR` | 把 Generic Proxy 修改的 128B TensorMap 写刷新到 L2（即使写 `.cta` 在 `sm_103a` 实测也发 `MEMBAR.ALL.GPU`） | `tensormap.replace` 修改 GMEM 中 TensorMap 后的发布侧 |
+| **Tensormap Acquire** | `fence.proxy.tensormap::generic.acquire.{cta,cluster,gpu,sys} [addr], 128` | `DEPBAR {5,4,3,2,1,0}`<br>`CCTL.E.C.LDCU.IV.DEEP [UR4]`<br>`UTMACCTL.IV [UR4]`<br>`UTMACMDFLUSH` | ① 排空记分牌；② 深度失效常量/LDCU 缓存行；③ **`UTMACCTL.IV` 失效 TMA 描述符缓存**；④ **`UTMACMDFLUSH` 冲刷 TMA 命令队列** | 动态修改 TensorMap 后，在发射 `cp.async.bulk.tensor` 之前必须执行，否则 TMA 会读到旧描述符缓存 |
+| **Tensormap 融合拷贝+释放** | `tensormap.cp_fenceproxy.global.shared::cta.tensormap::generic.release.gpu.sync.aligned [dst], [src], 128` | 全 warp 32 lane × 4B：`LDS` + **`ATOMG.E.EXCH.STRONG.GPU`** | 把 SMEM 中改好的 128B TensorMap 经强原子交换直接写回 GMEM 并带 GPU-scope Release | 动态 TensorMap 推荐标准写法：SMEM 中 `tensormap.replace` → `cp_fenceproxy` → `acquire` → TMA |
+| **Alias Proxy** | `fence.proxy.alias`（PTX 9.4+ 支持 `.release/.acquire.sys`；PTX 9.5 增 `fence.alias.sync_restrict::read.release.sys`） | 查常量位动态分支：`MEMBAR.SC.GPU` 或 `MEMBAR.SC.SYS; CCTL.IVALL` | 消除虚拟地址别名导致的 Cache/访存乱序 | 同一物理页通过多个虚拟地址（如环形缓冲区虚拟镜像）访问时 |
+| **Fabric Proxy（PTX 9.3+）** | `fence.proxy.{generic::fabric, fabric::generic, fabric::fabric}.alias.{release,acquire}.sys` | *(PTX 9.3+ / SM100+ 规范定义)* | 桥接 NVLink Fabric / CFT Handle 与本地 Generic Proxy 的一致性 | 多节点 NVL72 Fabric 内存直接操作 |
+
+---
+
+### 3.3 附带内存序的执行同步原语（`bar` / `mbarrier` / `barrier.cluster`）
+
+| 机制 | PTX 示例 | B300（`sm_103a`）实测 SASS | 执行序 / 内存序 | 说明与易错点 |
+| :--- | :--- | :--- | :--- | :--- |
+| **CTA / Named Barrier** | `bar.sync 0;` / `bar.sync id, cnt;` | `BAR.SYNC.DEFER_BLOCKING 0x0` | 执行序 + Generic 内存序（`.cta`） | 覆盖参与线程的普通 SMEM/GMEM 访存；**不等异步 TMA / `tcgen05` 完成**，不替代跨 Proxy Fence |
+| **mbarrier Arrive（CTA）** | `mbarrier.arrive.{release,relaxed}.cta.shared::cta.b64` | `SYNCS.ARRIVE.TRANS64.A1T0`（无返回值时 `.RED`） | 执行序 + 可选内存序 | CTA 内 SMEM 硬件队列与 `SYNCS` 天然保序，`release` 与 `relaxed` 在纯 SMEM 场景常见相同 `SYNCS` 指令（差异在编译调度及与全局访存的 `MEMBAR.ALL.CTA`） |
+| **mbarrier Arrive（Cluster）** | `mbarrier.arrive.release.cluster.shared::cluster.b64` | `MEMBAR.ALL.CTA; MEMBAR.ALL.GPU; ERRBAR; CGAERRBAR; SYNCS.ARRIVE.TRANS64.RED.A1T0` | 执行序 + Cluster 级 Release | 默认 `.release.cluster` 会触发昂贵的 `MEMBAR.ALL.GPU`！只同步 DSMEM/TMEM 时请用 `.relaxed.cluster` 配专用 Fence |
+| **mbarrier Try-Wait** | `mbarrier.try_wait.parity.{acquire,relaxed}.{cta,cluster}.shared::cta.b64` | `SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [UR4], R0`<br>（`.acquire.cluster` 另加 `@P0 CCTL.IVALL`） | 执行序 + 可选内存序 | 注意：wait 目标地址必须是本 CTA 的 SMEM；`.acquire.cluster` 成功后会刷 L1（`CCTL.IVALL`），`.relaxed.cluster` 不刷 L1 |
+| **Cluster Barrier** | `barrier.cluster.arrive.{release,relaxed};`<br>`barrier.cluster.wait.acquire;` | Arrive(`.release`): `MEMBAR.ALL.GPU; ERRBAR; CGAERRBAR; UCGABAR_ARV`<br>Wait(`.acquire`): `UCGABAR_WAIT; CCTL.IVALL` | 执行序 + Cluster 级内存序 | 实测 `ptxas` 报错证实：**`barrier.cluster.wait` 没有 `.relaxed` 修饰符**（默认固定 `.acquire`），仅 `arrive` 可选 `.relaxed` |
+
+---
+
+### 3.4 `tcgen05` 的 5 种专属同步 / Fence 机制（PTX ↔ B300 SASS ↔ GPIDL 硬件对照）
+
+在 Blackwell（B200/B300）上，围绕 5 代 Tensor Core（UTC）与 TMEM 共有 **5 种专属同步/Fence 指令**，分为三类目的——**编译期重排约束（`tcgen05.fence::*`）**、**RF↔TMEM 完成等待（`tcgen05.wait::*`）**、**UTC 队列异步完成通知（`tcgen05.commit`）**：
+
+| # | PTX 指令 | B300（`sm_103a`）实测 SASS | GPIDL 硬件对应 | 阻塞？ | 硬件本质与核心职责 |
+| :-: | :--- | :--- | :--- | :-: | :--- |
+| **1** | `tcgen05.fence::before_thread_sync;` | **无独立 SASS opcode**（仅作编译期调度边界 / 偶发 `NOP`） | 保证发射序在 `bar_sync`/`mbar arrive` 之前 | 否 | **向下/向后防重排**：禁止编译器把此前的异步 `tcgen05` 操作重排（下沉）到后续线程同步/flag 写入之后；**自身不等待任务完成** |
+| **2** | `tcgen05.fence::after_thread_sync;` | **无独立 SASS opcode**（仅作编译期调度边界 / 偶发 `NOP`） | 保证发射序在 `bar_sync`/`mbar wait` 之后 | 否 | **向上/向前防重排**：禁止编译器把后续的异步 `tcgen05` 操作重排（提升）到此前线程同步/flag 读取之前；**自身不证明前序 MMA 已完成** |
+| **3** | `tcgen05.wait::st.sync.aligned;` | **`FENCE.VIEW.ASYNC.T` `[WR=SBx]`**<br>后续指令带 `[WAIT=SBx]` | `utcst` 无写记分牌（`wr_sb = SB_NONE`），须用**专用栅栏指令**同步 | **是**（全 warp） | 阻塞当前 warp，等待本 warp 此前全部 `tcgen05.st`（`STTM`）写入 TMEM 完成，使写入数据对后续 `mma`/`cp`/`shift`（或释放 `utcfree`）可见 |
+| **4** | `tcgen05.wait::ld.sync.aligned;` | **无独立 fence opcode！**<br>由 `LDTM [WR=SBx]` + 后续指令或 `NOP [WAIT=SBx]`（或 `DEPBAR`）实现 | `utcld` 有写记分牌 `wr_sb`，用后续 `req_sb` 或 `depbar` 等待 `wr_sb` 释放 | **是**（全 warp） | 阻塞当前 warp，等待本 warp 此前全部 `tcgen05.ld`（`LDTM`）将数据完全写回寄存器堆；关键用于**防止 WAR 冒险**（如通知上游覆写 TMEM、或同线程后续 `mma` 覆写同一 TMEM） |
+| **5** | `tcgen05.commit.cta_group::{1,2}.mbarrier::arrive::one{.multicast::cluster}.b64 [mbar] {, mask};` | **`UTCBAR`** / **`UTCBAR.2CTA`** / **`UTCBAR.MULTICAST`** | `utcbar arrive_one_tx_zero`（`wr_sb = SB_NONE`） | **否**（异步入队） | 将本线程此前同 `cta_group` 的所有 `mma`/`cp`/`shift` 标记为一个完成点排入 UTC FIFO；全部完成后硬件自动向 `[mbar]` 产生 `arrive(1, tx=0)`（Cluster scope），**并隐含 `before_thread_sync` 与 TMEM→Generic 跨 Proxy 可见性** |
+
+> [!IMPORTANT]
+> **重大纠偏（实测 `sm_103a` + GPIDL 硬件 spec 双重印证）**：
+> 很多二手博客把 `tcgen05.wait::ld` 和 `tcgen05.wait::st` 笼统地都写成 `FENCE.VIEW.ASYNC.T`——**这是错误的！**
+> 实测 B300 `sm_103a` SASS 如下：
+> - **`tcgen05.wait::st`** → 确实生成 **`FENCE.VIEW.ASYNC.T [WR=SB0]`**（然后 `BAR.SYNC [WAIT=SB0]`），因为 `STTM`（`utcst`）只写 TMEM 不写寄存器堆，没有写记分牌（`wr_sb = SB_NONE`），硬件必须通过一条专门的视图栅栏指令把 TMEM 写通路排空并挂到记分牌 `SB0` 上。
+> - **`tcgen05.wait::ld`** → **绝不生成 `FENCE.VIEW.ASYNC.T`！** 因为 `LDTM`（`utcld`）本身就会分配写记分牌（`LDTM.x2 R4, tmem[UR4] [WR=SB0]`），当所有目的寄存器写回完毕时硬件自动释放 `SB0`。因此：
+>   - 若紧接着是消费 `R4` 的 ALU（如 `IADD3`），ALU 本身就带 `[WAIT=SB0]`，此时有无 `wait::ld` 仅差一个无实质开销的调度点；
+>   - 若紧接着是 **不消费 `R4` 的同步或覆写指令**（如 `mbarrier.arrive` 或 `tcgen05.mma` 覆写 TMEM），`tcgen05.wait::ld` 会强制编译器在 `SYNCS.ARRIVE` / `UTCHMMA` 之前插一条 **`NOP [WAIT=SB0]`**（或直接把 `WAIT=SB0` 挂到 `ELECT` / `DEPBAR` 上），把 `LDTM` 彻底等完再发通知，从而消灭 WAR 冒险！
+
+---
+
+## 四、深度专题一：`tcgen05.fence::before_thread_sync` 与 `after_thread_sync` 到底用在哪？
+
+### 4.1 为什么它是“编译器重排屏障”，而硬件不需要专门的 Fence Opcode？
+
+从 **PTX ISA 9.5 §9.7.18.11.1** 原文看定义：
+> *"The `tcgen05.fence::before_thread_sync` instructions behave as **code motion fence** for prior `tcgen05` instructions as they cannot be hoisted across. The `tcgen05.fence::after_thread_sync` instructions behave as **code motion fence** for subsequent `tcgen05` instructions as they cannot be hoisted across."*
+
+从 **编译期 + 硬件微架构** 两层合起来看，真相一目了然：
+
+1. **编译器为什么会误重排？**
+   - `tcgen05.cp` / `tcgen05.mma` / `tcgen05.ld` / `tcgen05.st` 操作的是 TMEM 或 UTC 异步队列，在 `ptxas` 的常规内存依赖图里，它们与 `st.relaxed [flag], 1`、`mbarrier.arrive.relaxed`、`mbarrier.try_wait.relaxed` 之间**没有显式地址别名依赖**！
+   - 如果不插 `tcgen05.fence::before_thread_sync`，`ptxas` 调度器完全合法地把 `st.relaxed [flag], 1` 提到 `UTCCP` 之前发射；如果不插 `tcgen05.fence::after_thread_sync`，`ptxas` 可以把 `LDTM` 或 `UTCHMMA` 提前到 `SYNCS.PHASECHK`（`try_wait`）循环之外/之前发射！
+2. **为什么 B300 硬件不需要为它生成额外指令？**
+   - 一旦 `ptxas` 遵守了编译期调度边界，保证了 SASS 中的发射顺序：
+     - **同 warp 内**：Warp Scheduler 按程序顺序将 `UTCCP`、`UTCHMMA`、`UTCSHIFT`、`UTCBAR` 依次推入 SM 内唯一的 UTC 硬件命令 FIFO，硬件天然按入队顺序执行；
+     - **跨 warp 间**：真正的硬件同步与等待工作，是由配套的 `tcgen05.wait::ld/st`（记分牌/`FENCE.VIEW.ASYNC.T`）、`tcgen05.commit`（`UTCBAR`）以及 `bar.sync` / `mbarrier`（`BAR.SYNC` / `SYNCS`）完成的；`before/after_thread_sync` 的唯一任务，就是**把“发射点”死死钉在“同步点”的正确一侧**！
+
+### 4.2 四大精确使用场景（同 Warp vs. 跨 Warp vs. 隐式省略规则）
+
+| 场景 | 是否需要 `wait` / `commit`？ | 是否需要 `before_thread_sync`？ | 是否需要 `after_thread_sync`？ | 典型代码形态（PTX 9.5 §9.7.18.6.4） |
+| :--- | :--- | :--- | :--- | :--- |
+| **1. 同 Warp 不同线程（Pipelined 配对）**<br>例：Thread 0 发 `cp`，Thread 1 发 `mma` | **不需要！**<br>（同 warp 进同一 UTC FIFO，自动流水线保序） | 需要（或由 `bar.warp.sync` 协同） | 需要（或由 `bar.warp.sync` 协同） | T0: `tcgen05.cp` → `before_thread_sync` → `bar.warp.sync`<br>T1: `bar.warp.sync` → `after_thread_sync` → `tcgen05.mma` |
+| **2. 跨 Warp：`st` / `ld` → `mma` / `cp`**<br>（不同 warp 永远 non-pipelined） | **必须 `tcgen05.wait::st` 或 `wait::ld`** | **必须！**<br>放在 `wait` 之后、`arrive` 之前 | **必须！**<br>放在 `try_wait` 之后、`mma`/`cp` 之前 | Producer: `ld` → `wait::ld` → **`before_thread_sync`** → `mbar.arrive.relaxed`<br>Consumer: `mbar.try_wait.relaxed` → **`after_thread_sync`** → `mma` |
+| **3. 跨 Warp 或同线程：`mma`/`cp`/`shift` → `ld`/`st`** | **必须 `tcgen05.commit`** + `mbarrier` | **不需要手写！**<br>（PTX §9.7.18.6.4.2 明确：`tcgen05.commit` 隐式包含 `before_thread_sync`） | **必须！**<br>放在 `try_wait` 之后、`ld`/`st` 之前 | Producer: `mma` → `tcgen05.commit [mbar]`<br>Consumer: `mbar.try_wait.relaxed [mbar]` → **`after_thread_sync`** → `ld` |
+| **4. 多级链式传递（T0 → T1 → T2）** | T0 用 `commit`，T1 转发 | T1 转发前必须写 `before_thread_sync` | T1 等待后、T2 等待后都必须写 `after_thread_sync` | T1: `try_wait(bar1)` → **`after_thread_sync`** → **`before_thread_sync`** → `arrive(bar2)` |
+
+---
+
+## 五、深度专题二：`tcgen05` 保序规则全景与 PTX ISA 9.5 官方出处
+
+针对核心问题——**“`tcgen05.mma`/`cp` 怎么保序？`ld`/`st`/`shift` 怎么保序？官方文档出处在哪？”**——所有规则均来自 **PTX ISA 9.5 §9.7.18.6《Memory Consistency Model for 5th generation of TensorCore operations》**，可与 **GPIDL UTC 硬件说明 §11–§12** 严丝合缝地一一对应。
+
+### 5.1 同步指令 vs. 异步指令分类（出处：PTX ISA 9.5 §9.7.18.6.1）
+
+- **同步指令（Synchronous，同线程天然保序）**：`.alloc`、`.dealloc`、`.relinquish_alloc_permit`、`.fence::*`、`.wait::*`、`.commit`（注：`.commit` 触发异步完成通知，但其指令本身的提交顺序与前序同线程 `tcgen05` 同步）。
+- **异步指令（Asynchronous，默认不保序，除非满足下方 Pipelined 规则）**：`.mma`、`.cp`、`.shift`、`.ld`、`.st`。
+
+### 5.2 同一 Warp 内的 13 条硬件 Pipelined 保序规则（出处：PTX ISA 9.5 §9.7.18.6.2）
+
+> **铁律前提（PTX §9.7.18.6.2 原文）**：
+> - 所有 Pipelined 保序**仅限同一 Warp 内**发出的异步 `tcgen05` 指令；
+> - ***"Instructions issued by different warps are always non-pipelined."***（不同 warp 发出的指令**永远不保序**！）
+
+#### 第一族：UTC 异步队列内部（`mma` / `cp` / `shift`，须同 `cta_group::N`，共 10 条）
+
+| # | 前序指令 → 后序指令 | 依赖类型 | 附加前提条件 | 工程含义与硬件原因（GPIDL §9.9） |
+| :-: | :--- | :-: | :--- | :--- |
+| 1 | `mma(A & metadata 读)` → `mma(D 写)` | WAR | 同 `N` | 同一 warp 内，后条 MMA 写 D 不会覆盖前条尚未读完的 A/metadata |
+| 2 | `mma(A & metadata 读)` → `cp(写)` | WAR | 同 `N` | 前条 MMA 读完 TMEM 中的 A/metadata 后，后条 `cp` 才会覆写 |
+| 3 | `mma(A & metadata 读)` → `shift(写)` | WAR | 同 `N` | 前条 MMA 读完后，后条 `shift` 才会移动覆盖 |
+| 4 | `mma(C 读)` → `mma(D 写)` | WAR | **同 `N`、同累加器地址与 shape** | 累加器反依赖保序 |
+| 5 | `mma(D 写)` → `mma(C 读)` | **RAW** | **同 `N`、同累加器地址与 shape** | **K 维主循环连续累加同一个 D 无需任何 wait/fence！** |
+| 6 | `mma(D 写)` → `mma(D 写)` | WAW | **同 `N`、同累加器地址与 shape** | 累加器写后写保序 |
+| 7 | `cp.<非 .4x256b>(写)` → `mma(A & metadata 读)` | **RAW** | **同 `N` 且同地址** | `utccp` 拷贝缩放因子/A/metadata 到 TMEM 后，同 warp 立刻发 `mma` 读，无需等！ |
+| 8 | `cp.4x256b(写)` → `mma(A & metadata 读)` | **RAW** | 同 `N` | 4x256b 拷贝后接 `mma` 自动保序 |
+| 9 | `shift(写)` → `mma(A & metadata 读)` | **RAW** | 同 `N` | 权重驻留/卷积场景 `shift` 移位后立刻 `mma` 读，自动保序 |
+| 10 | `shift(读写)` → `cp.4x256b(写)` | WAR/WAW | 同 `N` | `shift` 与后续 `cp.4x256b` 覆写自动保序 *(注：PTX 9.5 原文误印为 `tcgen05.mma.cp.4x256b`，实指 `tcgen05.cp.4x256b`)* |
+
+> [!WARNING]
+> **极高危实战陷阱（不在上述 10 条表中的情况！）**：
+> 1. **`mma(D 写)` → `mma(A 读)` 不在保序表中！** 例如 FlashAttention 中 BMM1 (`Q×K^T`) 把 `S` 写进 TMEM 的 D，如果 BMM2 (`P×V`) 直接以该 TMEM 地址作为 A 输入（就算在**同一个 warp**），也不受 Pipelined 保护，必须经过 `tcgen05.commit` + `mbarrier` 同步（若中间经过 CUDA Core Softmax，则自然由 `commit` → `ld` → `st` → `wait::st` 同步）！
+> 2. **`mma` 之间累加器地址或 shape 不一致**：不保序！
+> 3. **SMEM 访问不在保序表中（PTX §9.7.18.6.5）**：`mma` 和 `cp` 对 SMEM 的读写走 **Async Proxy**，完全不受这 10 条 TMEM 规则管辖；CUDA Core 改写 SMEM 给 `mma`/`cp` 读，必须插 `fence.proxy.async.shared::cta`；反过来要覆写 `mma`/`cp` 正在读的 SMEM，必须等 `tcgen05.commit` 关联的 `mbarrier` 完成！
+
+#### 第二族：Warp 侧 Register ↔ TMEM 通路内部（`ld` / `st`，同 Warp 内，共 3 条）
+
+| # | 前序指令 → 后序指令 | 依赖类型 | PTX ISA 9.5 §9.7.18.6.2 原文状态与实测解析 |
+| :-: | :--- | :-: | :--- |
+| 11 | `tcgen05.st.sync.aligned` → `tcgen05.ld.sync.aligned` | RAW | **PTX 9.5 §9.7.18.6.2 明确列为 Pipelined**！实测 `sm_103a` 编译 `STTM` 接 `LDTM` 不插任何 fence，由 warp 本地 TMEM 访存端口保序。 |
+| 12 | `tcgen05.st.sync.aligned` → `tcgen05.st.sync.aligned` | WAW | **PTX 9.5 §9.7.18.6.2 明确列为 Pipelined**！ |
+| 13 | `tcgen05.ld.sync.aligned` → `tcgen05.st.sync.aligned` | WAR | **PTX 9.5 §9.7.18.6.2 明确列为 Pipelined**！实测 `sm_103a` 编译 `LDTM` 接 `STTM` 不插 fence。 |
+
+> [!NOTE]
+> **为什么很多旧资料（包括 PTX 9.5 §9.7.18.6.4.2 Example 1 本身及 Yang Yifan 博客）仍说同线程 `st → ld` 或 `ld → st` 要加 `wait::st`/`wait::ld`？**
+> 这是 PTX 文档演进留下的历史痕迹：早期 PTX 8.6/8.7 未将 `st/ld` 互访列入 pipelined 列表，§9.7.18.6.4.2 Example 1 写下了 `tcgen05.st; tcgen05.wait::st; tcgen05.ld;`；后来 NVIDIA 在 PTX 9.x 正式把同 warp 内的 `st→ld`、`st→st`、`ld→st` 加入 §9.7.18.6.2，但保留了 §9.7.18.6.4.2 的教学示例。工程上：
+> - **同 warp 纯 `ld/st` 之间**在 PTX 9.5 下已由硬件通路保序；
+> - **但一旦跨越到另一家族（`ld/st` ↔ `mma/cp/shift`）或跨 warp**，**绝对不保序**，必须严格使用 `wait::st` / `wait::ld` / `commit`！
+
+#### 第三族：跨家族（`mma/cp/shift` ↔ `ld/st`）与隐式/寄存器依赖规则
+
+1. **跨家族永远 Non-pipelined（即使在同一线程！）**：
+   - `tcgen05.st` → `tcgen05.mma / cp / shift`：必须插 **`tcgen05.wait::st`**（SASS：`FENCE.VIEW.ASYNC.T`）。
+   - `tcgen05.ld` → `tcgen05.mma / cp / shift`：必须插 **`tcgen05.wait::ld`**（SASS：等待 `LDTM` 的 `WR=SBx`）。
+   - `tcgen05.mma / cp / shift` → `tcgen05.ld / st`：必须插 **`tcgen05.commit`**（SASS：`UTCBAR`）+ `mbarrier.try_wait` + `tcgen05.fence::after_thread_sync`。
+2. **隐式 Pipelined（PTX §9.7.18.6.2.1）**：
+   - 同线程 `{mma, cp, shift}.cta_group::N` → `tcgen05.commit.cta_group::N`
+   - 同线程 `tcgen05.ld` → `tcgen05.wait::ld`
+   - 同线程 `tcgen05.st` → `tcgen05.wait::st`
+3. **寄存器真依赖（PTX §9.7.18.6.4.5）**：
+   - `tcgen05.ld %r1, [taddr]` → 同线程读取 `%r1` 的指令（如 `add`）：硬件记分牌 `WR=SBx` → `WAIT=SBx` 自动保序，**无需 `wait::ld`**；
+   - **但此规则不保护 WAR 内存冒险**：如果后续指令要覆写 `[taddr]`（例如 `mma` 写回 `[taddr]`，或准备通过 `mbarrier` 告知 MMA warp 复用 `[taddr]`），仍必须显式 `tcgen05.wait::ld`！
+4. **TMEM 释放 `tcgen05.dealloc`（GPIDL §4 / §11）**：
+   - 释放 TMEM 列前，必须确认本 CTA 在这些列上的所有 `mma/cp`（经 `commit`+`mbarrier`）、`ld`（经 `wait::ld`）、`st`（经 `wait::st`）全部完成，且跨 warp 同步完毕后再由释放 warp 执行 `dealloc`（SASS：`UTCATOMSWS.AND`）。
+
+---
+
+## 六、端到端联动示例：硬件模块 ↔ PTX 代码 ↔ B300 SASS（①–⑥ 完整交接）
+
+借鉴你点赞的 `tcgen05-sync` 展示形式，下面以 **同一 CTA（`cta_group::1`）内三个 Warp-Specialized 角色** 完成一轮完整的 `D = A × B` 计算与 TMEM 复用为例：
+- **`B_writer`（全 CTA / 写 B 的 warps）**：通过 Generic Proxy 写矩阵 `B` 到 SMEM；
+- **`P`（Producer warps，如 4 个 warp）**：通过 `tcgen05.st` 把寄存器中的矩阵 `A` 写入 TMEM；
+- **`M`（MMA 发射线程，单线程）**：发射 `tcgen05.mma` 与 `tcgen05.commit`；
+- **`E`（Epilogue warps，4 个 warp）**：通过 `tcgen05.ld` 从 TMEM 读回结果 `D` 到寄存器，并释放 `D` 给下一轮复用。
+
+### 6.1 硬件模块与同步边总图（编号 ①–⑥ 与代码一一对应）
+
+```mermaid
+flowchart TB
+    subgraph Roles["CUDA Core / Warp 执行角色 (Generic Proxy)"]
+        BW["B_writer / 全 CTA\n准备 SMEM 中的 B"]
+        P["P (写 A 的 warps)\n寄存器 a → TMEM"]
+        M["M (MMA 发射线程)\n发射 MMA & Commit"]
+        E["E (读 D 的 warps)\nTMEM → 寄存器 d"]
+    end
+
+    subgraph Storage["SM 片上存储与独立 mbarrier 逻辑单元"]
+        SMEM_B["SMEM: 矩阵 B"]
+        MB_R["mbarrier: ready\n(状态驻留 SMEM, 期待 #P 到达)"]
+        MB_F["mbarrier: full\n(状态驻留 SMEM, 期待 1 到达)"]
+        MB_E["mbarrier: empty\n(状态驻留 SMEM, 期待 #E 到达)"]
+        TMEM_A["TMEM: 矩阵 A"]
+        TMEM_D["TMEM: 累加器 D"]
+    end
+
+    UTC["5th-Gen Tensor Core (UTC FIFO)\nAsync Proxy: UTCHMMA / UTCBAR"]
+
+    BW -->|"① st.shared + fence.proxy.async.shared::cta + bar.sync"| SMEM_B
+    SMEM_B -.->|"① Async 视图可读 B"| UTC
+
+    P -->|"② tcgen05.st + tcgen05.wait::st (FENCE.VIEW.ASYNC.T)"| TMEM_A
+    P -.->|"③ before_thread_sync + ARRIVE(ready)"| MB_R
+    MB_R -.->|"③ WAIT(ready) + after_thread_sync"| M
+
+    M -->|"④ tcgen05.mma + tcgen05.commit (UTCBAR)"| UTC
+    TMEM_A -->|"④ 读 A"| UTC
+    UTC -->|"④ 写 D"| TMEM_D
+    UTC -.->|"④ 完成后硬件 arrive(1)"| MB_F
+    MB_F -.->|"④ WAIT(full) + after_thread_sync"| E
+
+    TMEM_D -->|"⑤ tcgen05.ld + tcgen05.wait::ld (LDTM WR=SBx)"| E
+    E -.->|"⑥ before_thread_sync + ARRIVE(empty)"| MB_E
+    MB_E -.->|"⑥ WAIT(empty) + after_thread_sync (允许覆写 D)"| M
+```
+
+### 6.2 ①–⑥ 分步 PTX 结构伪代码与 B300（`sm_103a`）SASS 对照
+
+```ptx
+// =====================================================================
+// ① 全 CTA：准备 SMEM 中的 B（Generic Proxy → Async Proxy 跨代理交接）
+// =====================================================================
+if (B_writer) {
+    st.shared::cta.b32 [B_lane], b;
+    fence.proxy.async.shared::cta;                  // SASS: MEMBAR.ALL.CTA; FENCE.VIEW.ASYNC.S;
+}
+bar.sync 0;                                         // SASS: BAR.SYNC.DEFER_BLOCKING 0x0;
+
+// =====================================================================
+// ② P（写 A 的 warps）：把寄存器中的 A 写入 TMEM 并等待写通路完成
+// =====================================================================
+tcgen05.st.sync.aligned.32x32b.x2.b32 [A], {a0,a1}; // SASS: STTM.x2 tmem[UR_A], R_a; (无 wr_sb)
+tcgen05.wait::st.sync.aligned;                      // SASS: FENCE.VIEW.ASYNC.T [WR=SB0];
+
+// =====================================================================
+// ③ P → ready → M：跨 Warp 线程排序，交出已写好的 A
+// =====================================================================
+P: tcgen05.fence::before_thread_sync;               // 编译约束：禁止 ARRIVE 提到 FENCE.VIEW.ASYNC.T 之前
+P: mbarrier.arrive.relaxed.cluster.shared::cta.b64 _, [ready];
+                                                    // SASS: SYNCS.ARRIVE.TRANS64.RED.A1T0 [WAIT=SB0]
+
+M_WAIT_R:
+M: mbarrier.try_wait.parity.relaxed.cluster.shared::cta.b64 p_r, [ready], phase_r;
+                                                    // SASS: SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [ready], R_ph
+M: @!p_r bra M_WAIT_R;
+M: tcgen05.fence::after_thread_sync;                // 编译约束：禁止下方 MMA 提到 WAIT_R 之前
+
+// =====================================================================
+// ④ M → full → E：发射异步 MMA，并通过 commit(UTCBAR) 通知完成
+// =====================================================================
+M: tcgen05.mma.cta_group::1.kind::f16 [D], [A], B_desc, idesc, enable_d;
+                                                    // SASS: UTCHMMA tmem[UR_A], gdesc[UR_B], tmem[UR_D], ...
+M: tcgen05.commit.cta_group::1.mbarrier::arrive::one.shared::cluster.b64 [full];
+                                                    // SASS: UTCBAR [UR_full], URZ; (隐含 before_thread_sync!)
+
+E_WAIT_F:
+E: mbarrier.try_wait.parity.relaxed.cluster.shared::cta.b64 p_f, [full], phase_f;
+                                                    // SASS: SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [full], R_ph
+E: @!p_f bra E_WAIT_F;
+E: tcgen05.fence::after_thread_sync;                // 编译约束：禁止下方 LDTM 提到 WAIT_F 之前
+
+// =====================================================================
+// ⑤ E（读 D 的 warps）：把 D 从 TMEM 读回寄存器并等待读完成（防 WAR）
+// =====================================================================
+E: tcgen05.ld.sync.aligned.32x32b.x2.b32 {d0,d1}, [D];
+                                                    // SASS: LDTM.x2 R_d, tmem[UR_D] [WR=SB0];
+E: tcgen05.wait::ld.sync.aligned;                   // SASS: NOP [WAIT=SB0]（等 LDTM 写回记分牌释放！）
+
+// =====================================================================
+// ⑥ E → empty → M：跨 Warp 线程排序，允许 M 发射下一轮 MMA 覆写 D
+// =====================================================================
+E: tcgen05.fence::before_thread_sync;               // 编译约束：禁止 ARRIVE(empty) 提到 WAIT=SB0 之前
+E: mbarrier.arrive.relaxed.cluster.shared::cta.b64 _, [empty];
+                                                    // SASS: SYNCS.ARRIVE.TRANS64.RED.A1T0
+
+M_WAIT_E:
+M: mbarrier.try_wait.parity.relaxed.cluster.shared::cta.b64 p_e, [empty], phase_e;
+M: @!p_e bra M_WAIT_E;
+M: tcgen05.fence::after_thread_sync;                // 编译约束：禁止下一轮 MMA 提前覆写 D
+// M 随后可安全发射下一轮 tcgen05.mma 覆写 [D]
+```
+
+### 6.3 六条同步边（①–⑥）职责速查卡
+
+| 编号 | 同步类别 | 为什么缺它就会出 Bug？ | B300 实际硬件代价 |
+| :-: | :--- | :--- | :--- |
+| **①** | **跨 Proxy**（Generic → Async） | `bar.sync` 只保 Generic Proxy；没有 `fence.proxy.async.shared::cta`，UTC 读取 SMEM 中的 `B` 可能读到旧值 | `MEMBAR.ALL.CTA` + `FENCE.VIEW.ASYNC.S` + `BAR.SYNC` |
+| **②** | **TMEM 写完成等待** | `STTM` 无写记分牌且异步写 TMEM；没有 `wait::st`，`P` 发出 `ready` 时数据可能还在写缓冲里 | `FENCE.VIEW.ASYNC.T` + 记分牌等待 |
+| **③** | **跨 Warp 发射序约束** | `P` 与 `M` 是不同 warp，用 `mbarrier.relaxed` 仅建执行序；没有 `before`/`after_thread_sync`，`ptxas` 可能把 `ARRIVE` 上移或把 `UTCHMMA` 上移 | **零额外硬件指令**（仅编译器调度约束） |
+| **④** | **UTC 异步完成通知** | `UTCHMMA` 立即返回；`UTCBAR` 排在 UTC FIFO 尾部，等 MMA 真正写完 `D` 并读完 `A/B` 后才自动到达 `full`（同时隐含 `before_thread_sync` 与跨 Proxy 可见性）；`E` 侧仍需 `after_thread_sync` 防 `LDTM` 上移 | `UTCBAR`（单条异步入队指令）+ `SYNCS.PHASECHK` |
+| **⑤** | **TMEM 读完成等待（防 WAR）** | `LDTM` 异步读 TMEM 到寄存器；若不等 `LDTM` 的 `WR=SB0` 释放就发 `empty`，`M` 下一轮 MMA 可能在 `E` 还没把 `D` 读完时就覆写 `D`！ | **零额外 fence 指令**（`NOP [WAIT=SB0]` 等记分牌） |
+| **⑥** | **跨 Warp 复用释放** | 同 ③，确保 `empty` 的通知严格夹在 `E` 读完 `D` 与 `M` 下一轮覆写 `D` 之间 | **零额外硬件指令**（仅编译器调度约束） |
+
+---
+
+## 七、实战选型速查矩阵（Producer × Consumer × Proxy 四象限）
+
+写 Blackwell / B300 高性能 Kernel 时，先定位 **Producer 和 Consumer 各自在哪个 Proxy、用哪块存储、跨多大 Scope**，再直接查表选**最轻量的正确同步组合**：
+
+| 象限（Producer → Consumer） | 介质与作用域 | 推荐最小代价 PTX 组合 | B300 有效 SASS 代价 | 常见错误 / 性能陷阱 |
+| :--- | :--- | :--- | :--- | :--- |
+| **Generic → Generic**<br>（同 CTA） | SMEM / GMEM<br>`.cta` | `bar.sync` 或 `mbarrier.arrive.release.cta` + `try_wait.acquire.cta` | `BAR.SYNC` 或 `SYNCS` +（如需）`MEMBAR.ALL.CTA` | 滥用 `fence.acq_rel.gpu` 导致白刷 L1 |
+| **Generic → Generic**<br>（同 Cluster，Push 模式） | DSMEM<br>`.cluster` | **`st.async.cluster.shared::cluster`** + `mbarrier.try_wait.relaxed.cluster` + **`fence.acquire.sync_restrict::shared::cluster.cluster`** | 无 `MEMBAR.ALL.GPU`、无 `CCTL.IVALL`！ | 用普通 `st.shared::cluster` + `mbarrier.arrive.release.cluster` 会触发 `MEMBAR.ALL.GPU` + `CCTL.IVALL` |
+| **Generic → Generic**<br>（同 Cluster，Pull 模式） | Local SMEM → 远端读<br>`.cluster` | Producer: `fence.release.sync_restrict::shared::cta.cluster` + `mbar.arrive.relaxed.cluster`<br>Consumer: `mbar.try_wait.relaxed.cluster` + `fence.acquire.sync_restrict::shared::cluster.cluster` | `MEMBAR.ALL.CTA; FENCE.VIEW.ASYNC.S` + `NOP` | 用 `barrier.cluster` 或 `fence.acq_rel.cluster` 触发 GPU 级全局刷 L1 |
+| **Generic → Generic**<br>（跨 SM / Megakernel） | GMEM<br>`.gpu` | Producer: `st.relaxed` → `bar.sync` → 单线程 `atom.release.gpu`<br>Consumer: 单线程自旋 `ld.relaxed.gpu` → `fence.acquire.gpu` → `bar.sync` | Producer: `MEMBAR.ALL.GPU` 等价<br>Consumer: 单次 `CCTL.IVALL` | 自旋循环里直接用 `ld.acquire.gpu` 导致每次空转都刷 L1！ |
+| **Generic → Async**<br>（CUDA Core → TMA / `tcgen05` 读 SMEM） | SMEM<br>`.cta` | Producer: `st.shared` → **`fence.proxy.async.shared::cta`** → `mbar.arrive` / `bar.sync` | `MEMBAR.ALL.CTA; FENCE.VIEW.ASYNC.S` | 漏写 `fence.proxy.async.shared::cta`（仅靠 `__syncthreads()` 不保 Async Proxy！） |
+| **Generic → Async**<br>（CUDA Core 改 TensorMap → TMA） | GMEM (128B)<br>`.gpu` | `tensormap.cp_fenceproxy...release.gpu` → **`fence.proxy.tensormap::generic.acquire.gpu [addr], 128`** → TMA | `ATOMG.EXCH` + `CCTL.LDCU.IV.DEEP` + `UTMACCTL.IV` + `UTMACMDFLUSH` | 漏写 `acquire`，TMA 读到陈旧描述符缓存 |
+| **Generic → Async**<br>（CUDA Core `st` → `tcgen05.mma` 读 TMEM） | TMEM<br>`.cta` | 同 warp: `tcgen05.st` → **`tcgen05.wait::st`** → `mma`<br>跨 warp: 另加 `before_thread_sync` + `mbar.relaxed` + `after_thread_sync` | `FENCE.VIEW.ASYNC.T` | 误以为 `st` 有写记分牌而漏写 `wait::st` |
+| **Async → Generic**<br>（TMA Load → CUDA Core） | SMEM<br>`.cta` | TMA 隐式带 `mbarrier` 完成到达 + Async→Generic proxy fence；Consumer 只需 `mbar.try_wait` | `SYNCS.PHASECHK` | 无需额外手写 `fence.proxy.async` |
+| **Async → Generic**<br>（`tcgen05.mma/cp` → CUDA Core `ld`） | TMEM<br>`.cta` | Producer: `mma` → **`tcgen05.commit [mbar]`**<br>Consumer: `mbar.try_wait.relaxed` → **`tcgen05.fence::after_thread_sync`** → `tcgen05.ld` | `UTCBAR` + `SYNCS.PHASECHK` | 漏写 `after_thread_sync`（编译器可能把 `LDTM` 提到 `try_wait` 之前）；或漏写 `wait::ld` 导致后续覆写 TMEM 产生 WAR |
+| **Async → Async**<br>（TMA Load → `tcgen05.mma`） | SMEM<br>`.cta`/`.cluster` | TMA 完成后隐式到达 `mbar`；MMA 线程 `mbar.try_wait` → `tcgen05.fence::after_thread_sync` → `tcgen05.mma` | `SYNCS.PHASECHK` | 漏写 `after_thread_sync` 导致 MMA 提前发射读未到达的 SMEM |
+| **Async → Async**<br>（`tcgen05.cp`/`mma` → `tcgen05.mma`） | TMEM<br>同 warp vs 跨 warp | **同 warp 且命中 §9.7.18.6.2 10 条配对**：免同步！<br>**未命中（如 `mma(D写)→mma(A读)`）或跨 warp**：必须 `commit` + `mbar` + `after_thread_sync` | 同 warp 命中：0 开销<br>未命中：`UTCBAR` + `SYNCS` | 误把跨 warp 当 pipelined，或误以为 `mma(D写)→mma(A读)` 自动保序 |
+
+---
+
+## 八、权威出处索引
+
+1. **NVIDIA PTX ISA 9.5 官方手册**（`docs.nvidia.com/cuda/parallel-thread-execution/`）：
+   - **§8.6 Proxies / §8.9.1.1 Asynchronous Operations**：Generic / Async / Tensormap / Alias / Fabric / Readonly Proxy 边界与异步指令程序序定义；
+   - **§9.7.15.4 `membar` / `fence`**：所有线程栅栏、`.sync_restrict`、`.op_restrict`（`.mbarrier_init`）、双向/单向 `fence.proxy.*` 的完整语法与版本矩阵；
+   - **§9.7.15.17 `tensormap.cp_fenceproxy`**：TensorMap 融合拷贝与释放栅栏；
+   - **§9.7.18.6 Memory Consistency Model for 5th generation of TensorCore operations**：
+     - **§9.7.18.6.1**：异步 vs 同步 `tcgen05` 指令分类；
+     - **§9.7.18.6.2**：同 Warp 13 条 Pipelined 保序配对（`mma/cp/shift` 10 条 + `ld/st` 3 条）与“跨 Warp 永远 non-pipelined”铁律；
+     - **§9.7.18.6.2.1**：`commit` / `wait` 隐式保序；
+     - **§9.7.18.6.3–6.4**：`before/after_thread_sync` 与 5 种规范同步模式（含寄存器真依赖 §9.7.18.6.4.5）；
+     - **§9.7.18.6.5**：`mma`/`cp` 对 SMEM 访问走 Async Proxy 的独立性说明；
+   - **§9.7.18.8.5 `tcgen05.wait`**、**§9.7.18.11.1 `tcgen05.fence`**、**§9.7.18.12.1 `tcgen05.commit`**。
+2. **GPIDL UTC 指令说明（随附硬件规范）**：
+   - §6 `utcld`（第 11 页，`wr_sb` 释放时机与 `utcmma`/`utccp` 先后）；
+   - §7 `utcst`（第 12 页，`wr_sb = SB_NONE` 与栅栏指令同步要求）；
+   - §8–§9 `utccp` / `utcmma`（第 14、26 页，同线程发射序 FIFO）；
+   - §10 `utcbar`（第 27 页，`arrive_one_tx_zero` 语义）；
+   - §11–§12 指令之间的先后与记分牌汇总（第 28–29 页）。
+3. **社区参考**：Yifan Yang, *GPU Memory Consistency Model*（`yang-yifan.github.io/blogs/memory_model/memory_model.html`）；飞书知识库《盘点 NVIDIA GPU 各种不同的 fence》及 `tcgen05-sync.html`。

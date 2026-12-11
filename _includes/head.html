@@ -19,4 +19,8 @@
 {% assign css_version = site.time | date: "%s" %}
 <link rel="stylesheet" href="{{ base_path }}/assets/css/main.css?v={{ site.github.build_revision | default: css_version | escape }}">
 
+{% if page.fence_diagrams %}
+<link rel="stylesheet" href="{{ '/assets/css/fence-diagrams.css' | relative_url }}?v={{ site.github.build_revision | default: css_version | escape }}">
+{% endif %}
+
 <meta http-equiv="cleartype" content="on">
