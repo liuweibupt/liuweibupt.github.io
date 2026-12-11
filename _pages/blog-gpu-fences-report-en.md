@@ -15,8 +15,6 @@ excerpt: "Trace fences from Ampere to Blackwell Ultra, look up their B300 machin
 
 A B300 matrix kernel can have three outstanding operations on one tile. A producer warp is writing an operand to Tensor Memory (TMEM), a Tensor Core is accumulating a result, and an epilogue warp is reading an earlier result into registers. Each has a different completion event. This report follows those events from the PTX memory model down to examples of the machine instructions that implement them.
 
-For a shorter introduction, see the [English overview]({{ '/blog/gpu-fences/' | relative_url }}). The [full Chinese report]({{ '/blog/gpu-fences/report/' | relative_url }}) and the <a href="{{ '/assets/reports/b300-fences-report.txt' | relative_url }}" download="b300_fences_report.md">original Markdown download</a> accompany this edition.
-
 <details class="fence-contents" open>
 <summary>Report contents</summary>
 <ol>

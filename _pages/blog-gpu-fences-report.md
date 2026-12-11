@@ -305,4 +305,4 @@ nvdisasm -c -hex blackwell.cubin
 - 查 **TMEM 操作数配对、线程间顺序与完成条件**，看 [第五代 Tensor Core 内存一致性模型](https://docs.nvidia.com/cuda/parallel-thread-execution/#tcgen05-memory-consistency-model) 和[规范同步示例](https://docs.nvidia.com/cuda/parallel-thread-execution/#tcgen05-memory-consistency-model-canonical-sync-patterns)。
 - 原报告的记分牌解释还参考了 GPIDL UTC 指令说明 §§6–12。关于执行顺序与可见性的区别，可参阅 [Yifan Yang 的 GPU 内存模型笔记](https://yang-yifan.github.io/blogs/memory_model/memory_model.html)。
 
-<a href="{{ '/assets/reports/b300-fences-report.txt' | relative_url }}" download="b300_fences_report.md">下载原始 Markdown 报告</a> · [三代架构实验短文](/blog/gpu-fences/zh/) · [全部博客](/blog/)
+[全部博客](/blog/)
