@@ -16,7 +16,7 @@ I am a Ph.D. student in [DSPLab](https://dsp.ime.tsinghua.edu.cn/) at Tsinghua U
 - **Simulation and modeling** of GPU architectures, including how numerical precision affects model training and inference.
 - **Design-space exploration** for emerging AI workloads and advanced packaging.
 
-I am a core contributor to [Ventus](https://github.com/THU-DSP-LAB/ventus-gpgpu), an open-source RISC-V GPGPU. I lead AI hardware development for Ventus, including the [design of Tensor Cores](https://zhuanlan.zhihu.com/p/2096556999823704507) and supporting execution units such as [SFUs](https://zhuanlan.zhihu.com/p/2096981471168934812) and TMA. I study how to balance compute and memory resources for AI workloads within area and power budgets.
+I am a core contributor to [Ventus](https://github.com/THU-DSP-LAB/ventus-gpgpu), an open-source RISC-V GPGPU. I lead AI hardware development for Ventus, including the [design of Tensor Cores](/blog/ventus-tensor-core/) and supporting execution units such as [SFUs](/blog/mpsfu/) and TMA. I study how to balance compute and memory resources for AI workloads within area and power budgets.
 
 ## Talks and Tutorials
 {: #tutorials}
@@ -28,7 +28,7 @@ I am a core contributor to [Ventus](https://github.com/THU-DSP-LAB/ventus-gpgpu)
 
 - **ICCAD 2026** · [TensorForge: Synthesis-Backed Design Space Exploration of Multi-Precision Tensor Core Microarchitectures](/publication/2026-10-01-tensorforge). [Code](https://github.com/liuweibupt/TensorForge) · [Explorer](/TensorForge/) · [Zhihu write-up](https://zhuanlan.zhihu.com/p/2096551752862643717)
 - **ICCAD 2026** · [GVM: Online Differential Verification for SIMT GPGPUs](/publication/2026-10-02-gvm).
-- **IEEE TCAS-II 2026** · [MPSFU: A Shared-Datapath Multi-Precision Special-Function Unit for Open-Source GPGPUs](/publication/mpsfu). [IEEE Xplore](https://ieeexplore.ieee.org/document/11744429/) · [Code](https://github.com/THU-DSP-LAB/sfu) · [Zhihu write-up](https://zhuanlan.zhihu.com/p/2096981471168934812)
+- **IEEE TCAS-II 2026** · [MPSFU: A Shared-Datapath Multi-Precision Special-Function Unit for Open-Source GPGPUs](/publication/mpsfu). [IEEE Xplore](https://ieeexplore.ieee.org/document/11744429/) · [Code](https://github.com/THU-DSP-LAB/sfu) · [Blog post](/blog/mpsfu/)
 - **ARITH 2026** · [TensorGauge: A Pre-silicon End-to-end Framework for Quantifying Numerical Effects of Tensor Core Microarchitecture in GEMM](/publication/2026-07-01-tensorgauge). [DOI](https://doi.org/10.1109/ARITH69512.2026.00028)
 - **JSA 2026** · [EdgeRV: A Scalable Meta-Instruction-Driven RISC-V Coprocessor for Edge DNN Inference](/publication/edgerv).
 - **IEEE TVLSI 2025** · [RISC-V-Based GPGPU With Vector Capabilities for High-Performance Computing](/publication/2025-08-01-riscv-gpgpu-tvlsi).
@@ -37,7 +37,7 @@ I am a core contributor to [Ventus](https://github.com/THU-DSP-LAB/ventus-gpgpu)
 
 ## Selected Projects
 
-- [Ventus GPGPU](https://github.com/THU-DSP-LAB/ventus-gpgpu) · Open-source RISC-V GPGPU. [Tensor Core design write-up](https://zhuanlan.zhihu.com/p/2096556999823704507)
+- [Ventus GPGPU](https://github.com/THU-DSP-LAB/ventus-gpgpu) · Open-source RISC-V GPGPU. [Tensor Core design write-up](/blog/ventus-tensor-core/)
 - [DLAFNet](https://github.com/liuweibupt/DLAFNet) · Fusion of aerial imagery and 3D LiDAR point clouds for remote-sensing semantic segmentation.
 - **DriveLM inference optimization** · AWQ/PTQ, LoRA fusion, and FP16 Tensor Core acceleration to reduce memory use and speed up inference.
 

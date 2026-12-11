@@ -16,11 +16,11 @@ author_profile: true
   </li>
   <li>
     <h2><a href="https://github.com/THU-DSP-LAB/ventus-gpgpu">ventus-gpgpu</a></h2>
-    <p>Tsinghua University's open-source Ventus GPGPU project, based on RISC-V, for architecture research and high-performance computing. <a href="https://zhuanlan.zhihu.com/p/2096556999823704507">Ventus Tensor Core design write-up</a></p>
+    <p>Tsinghua University's open-source Ventus GPGPU project, based on RISC-V, for architecture research and high-performance computing. <a href="{{ '/blog/ventus-tensor-core/' | relative_url }}">Ventus Tensor Core design write-up</a></p>
   </li>
   <li>
     <h2><a href="https://github.com/THU-DSP-LAB/sfu">sfu</a></h2>
-    <p>FP32 special-function unit baseline in the Ventus MPSFU project. <a href="{{ '/publication/mpsfu' | relative_url }}">MPSFU publication</a></p>
+    <p>FP32 special-function unit baseline in the Ventus MPSFU project. <a href="{{ '/publication/mpsfu' | relative_url }}">MPSFU publication</a> · <a href="{{ '/blog/mpsfu/' | relative_url }}">SFU design write-up</a></p>
   </li>
   <li>
     <h2><a href="https://github.com/THU-DSP-LAB/Ventus-OpenCL-Testcase">Ventus-OpenCL-Testcase</a></h2>
