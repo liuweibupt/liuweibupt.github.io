@@ -1,6 +1,6 @@
 ---
 layout: single
-fence_diagrams: true
+gpu_article: fences
 type: blog-translation
 lang: en-US
 alternate:
@@ -16,6 +16,8 @@ excerpt: "Follow one matrix tile through a copy engine, Tensor Cores, and an epi
 A Blackwell kernel can finish issuing a matrix multiply while its accumulator is still being written. Later, the epilogue can finish issuing a load of that accumulator while the result is still on its way to the thread’s registers. Both consumers need to wait, but they wait for different events. The Tensor Core signals completion of the multiply through a barrier in shared memory. The epilogue thread observes completion of its own load with `tcgen05.wait::ld`.
 
 [Full B300 report](/blog/gpu-fences/report/en/) · [Architecture diagram](#fd-title-evolution) · [Blackwell handoff diagram](#fd-title-handoff) · [SASS experiments](#sass-probes)
+
+{% include gpu-flow.html diagram="reuse" %}
 
 ## Who moves the tile, and where does the sum live?
 

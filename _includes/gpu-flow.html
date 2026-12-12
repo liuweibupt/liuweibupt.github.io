@@ -1,0 +1,123 @@
+{% assign language = page.lang | slice: 0, 2 %}
+{% assign zh = false %}
+{% if language == "zh" %}{% assign zh = true %}{% endif %}
+{% assign issuer = false %}
+{% if include.diagram == "issuer" %}{% assign issuer = true %}{% endif %}
+
+<figure class="gpu-flow" aria-labelledby="flow-{{ include.diagram }}" markdown="0">
+  <figcaption id="flow-{{ include.diagram }}">
+    {% if issuer %}
+      {% if zh %}一次 TMA 加载，谁来发射？{% else %}Who issues one TMA load?{% endif %}
+    {% else %}
+      {% if zh %}读 D 和覆盖 D，分别要等什么？{% else %}When can a warp read D or overwrite it?{% endif %}
+    {% endif %}
+  </figcaption>
+
+  <ol>
+    <li>
+      <svg viewBox="0 0 144 64" aria-hidden="true">
+        {% if issuer %}
+          {% for w in (0..3) %}
+          <g transform="translate(0 {{ w | times: 16 }})" fill="{% if w == 0 %}currentColor{% else %}#b4c7d6{% endif %}">
+            <text x="4" y="12" font-size="13" fill="#314e63">W{{ w }}</text>
+            <path stroke="{% if w == 0 %}currentColor{% else %}#b4c7d6{% endif %}" stroke-width="10" stroke-dasharray="2.4 1" d="M30 7h108.8"/>
+          </g>
+          {% endfor %}
+        {% else %}
+          <text x="0" y="38">A × B</text>
+          <path d="M49 32h27m-6 -6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2"/>
+          <g id="flow-tile">
+            <rect x="85" y="5" width="54" height="54" rx="4" fill="currentColor"/>
+            <path d="M103 5v54m18 0V5M85 23h54m0 18H85" stroke="white" stroke-width="2"/>
+          </g>
+        {% endif %}
+      </svg>
+      <div>
+        {% if issuer %}
+          <b>{% if zh %}指定加载 warp{% else %}Assign the load{% endif %}</b>
+          <span>{% if zh %}4 个 warp 中选 W0{% else %}W0 out of four warps{% endif %}</span>
+        {% else %}
+          <b>{% if zh %}Tensor Core 写 D{% else %}Tensor Core writes D{% endif %}</b>
+          <span>MMA + commit</span>
+        {% endif %}
+      </div>
+    </li>
+    <li class="flow-link">
+      {% if issuer %}
+        <code>warp == 0</code>
+        <span>{% if zh %}一个 warp{% else %}One warp{% endif %}</span>
+      {% else %}
+        <code>full</code>
+        <span>{% if zh %}可以读{% else %}Read D{% endif %}</span>
+      {% endif %}
+    </li>
+    <li>
+      <svg viewBox="0 0 144 64" aria-hidden="true">
+        {% if issuer %}
+          {% for row in (0..3) %}
+          <path transform="translate(0 {{ row | times: 16 }})" stroke="#b4c7d6" stroke-width="13" stroke-dasharray="13 3" d="M10 8h128"/>
+          {% endfor %}
+          <rect fill="currentColor" x="90" y="17" width="13" height="14" rx="1"/>
+          <path stroke="white" stroke-width="2" fill="none" d="m92 24 3 3 6-7"/>
+        {% else %}
+          <use href="#flow-tile" x="-81" color="#205782"/>
+          <path d="M67 32h21m-6 -6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2"/>
+          {% for r in (0..3) %}
+          <rect fill="currentColor" x="97" y="{{ r | times: 14 | plus: 6 }}" width="44" height="10" rx="2"/>
+          {% endfor %}
+        {% endif %}
+      </svg>
+      <div>
+        {% if issuer %}
+          <b>{% if zh %}选出发射线程{% else %}Elect the issuer{% endif %}</b>
+          <span>{% if zh %}32 个 lane 中选一个{% else %}One of 32 lanes{% endif %}</span>
+        {% else %}
+          <b>{% if zh %}写回 warp 读 D{% else %}Epilogue loads D{% endif %}</b>
+          <span>ld + wait::ld</span>
+        {% endif %}
+      </div>
+    </li>
+    <li class="flow-link">
+      {% if issuer %}
+        <code>elect.sync</code>
+        <span>{% if zh %}一个 lane{% else %}One lane{% endif %}</span>
+      {% else %}
+        <code>empty</code>
+        <span>{% if zh %}可以覆盖{% else %}Reuse D{% endif %}</span>
+      {% endif %}
+    </li>
+    <li>
+      <svg viewBox="0 0 144 64" aria-hidden="true">
+        {% if issuer %}
+          <g id="flow-grid" fill="currentColor">
+            <rect x="3" y="5" width="54" height="54" rx="4"/>
+            <path d="M21 5v54m18 0V5M3 23h54m0 18H3" stroke="white" stroke-width="2"/>
+          </g>
+          <path d="M63 32h18m-6 -6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2"/>
+          <use href="#flow-grid" x="84" color="#116b60"/>
+        {% else %}
+          <text x="0" y="38">A′ × B′</text>
+          <path d="M54 32h22m-6 -6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2"/>
+          <use href="#flow-tile"/>
+        {% endif %}
+      </svg>
+      <div>
+        {% if issuer %}
+          <b>{% if zh %}发射一次加载{% else %}Issue one load{% endif %}</b>
+          <span>GMEM → SMEM</span>
+        {% else %}
+          <b>{% if zh %}下一轮 MMA 覆盖 D{% else %}Next MMA{% endif %}</b>
+          <span>{% if zh %}复用同一块 TMEM{% else %}Same TMEM location{% endif %}</span>
+        {% endif %}
+      </div>
+    </li>
+  </ol>
+
+  <p>
+    {% if issuer %}
+      {% if zh %}示例中只有 W0 参与选举。打勾的格子代表获选的 lane，具体编号由实现决定。{% else %}Only W0 participates in this election. The check mark shows one possible winner. PTX leaves the lane number unspecified.{% endif %}
+    {% else %}
+      {% if zh %}两次交接中，接收方都要等到对应的 barrier 阶段完成，再执行 <code>after_thread_sync</code>。<a href="#fd-title-handoff">查看六步交接图</a>{% else %}At each handoff the receiver waits for the matching barrier phase, then executes <code>after_thread_sync</code>. <a href="#fd-title-handoff">Trace all six steps</a>{% endif %}
+    {% endif %}
+  </p>
+</figure>

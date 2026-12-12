@@ -1,0 +1,24 @@
+{% assign lang = page.lang | slice: 0, 2 %}
+<figure class="issue-loop" aria-labelledby="loop-title" markdown="0">
+  <figcaption id="loop-title">{% if lang == "zh" %}sm_90 上的发射循环{% else %}The issue loop on sm_90{% endif %}</figcaption>
+  <div class="loop-path">
+    <div class="loop-op">
+      <code>0x00b0  @P0 ELECT P1, URZ, PT</code>
+      {% if lang == "zh" %}从待处理的 lane 中选出一个{% else %}Elect one pending lane{% endif %}
+    </div>
+    <div class="loop-op">
+      <code>0x00c0  UTMALDG.1D [UR4], [UR8]</code>
+      {% if lang == "zh" %}发射一次 TMA 加载{% else %}Issue one TMA load{% endif %}
+    </div>
+    <div class="loop-op">
+      <code>… P0 …</code>
+      {% if lang == "zh" %}更新谓词，移除刚发射的 lane{% else %}Remove that lane from the pending set{% endif %}
+    </div>
+    <div class="loop-op">
+      <code>0x00f0  @P0 BRA.U.ANY 0xb0</code>
+      {% if lang == "zh" %}还有待处理的 lane 吗？{% else %}Any lanes left to serve?{% endif %}
+    </div>
+    <div class="loop-back"><b>{% if lang == "zh" %}有<br>回到<br>0xb0{% else %}Yes<br>to 0xb0{% endif %}</b></div>
+  </div>
+  <div class="loop-exit">{% if lang == "zh" %}没有，退出循环{% else %}No, exit the loop{% endif %}</div>
+</figure>

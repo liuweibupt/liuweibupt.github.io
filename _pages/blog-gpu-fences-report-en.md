@@ -5,34 +5,38 @@ lang: en-US
 alternate:
   url: /blog/gpu-fences/report/
   lang: zh-CN
-  label: 完整中文版
+  label: 中文版
 title: "NVIDIA B300 Fences and Synchronization: A PTX and SASS Reference"
 permalink: /blog/gpu-fences/report/en/
 author_profile: true
-fence_diagrams: true
-excerpt: "Trace fences from Ampere to Blackwell Ultra, look up their B300 machine instructions, and follow six handoffs in a Tensor Memory pipeline."
+gpu_article: fences
+excerpt: "When can a warp read an MMA result, and when can the next tile overwrite it? Follow the barrier signals on B300 and compare the PTX with the generated SASS."
 ---
 
-A B300 matrix kernel can have three outstanding operations on one tile. A producer warp is writing an operand to Tensor Memory (TMEM), a Tensor Core is accumulating a result, and an epilogue warp is reading an earlier result into registers. Each has a different completion event. This report follows those events from the PTX memory model down to examples of the machine instructions that implement them.
+A B300 Tensor Core writes the result D of a matrix multiply-accumulate (MMA) to Tensor Memory (TMEM). Once the epilogue warp receives the completion signal, it can read D. Can the next matrix multiply overwrite the same storage yet?
 
-<details class="fence-contents" open>
-<summary>Report contents</summary>
+**Only after the epilogue finishes reading D.** In this pipeline, the MMA completion signal on `full` lets the epilogue start its load. Once the warp has D in registers, it signals `empty` so the next MMA can reuse the TMEM allocation.
+
+<details class="article-contents">
+<summary>On this page</summary>
 <ol>
-<li><a href="#paths">Identify the two accesses</a></li>
-<li><a href="#evolution">Three generations of matrix hardware</a></li>
-<li><a href="#instructions">PTX and B300 machine instructions</a></li>
-<li><a href="#handoffs">Four cross-thread handoffs</a></li>
-<li><a href="#pairs">Thirteen ordered TMEM operand pairs</a></li>
-<li><a href="#example">A complete tile transfer and reuse</a></li>
-<li><a href="#matrix">Producer–consumer protocol matrix</a></li>
-<li><a href="#sources">Sources and reproduction</a></li>
+<li><a href="#paths">Ordering and visibility</a></li>
+<li><a href="#evolution">Three GPU generations</a></li>
+<li><a href="#instructions">PTX to B300 SASS</a></li>
+<li><a href="#handoffs">Cross-thread handoffs</a></li>
+<li><a href="#pairs">Same-warp dependencies</a></li>
+<li><a href="#example">Six steps for one tile</a></li>
+<li><a href="#matrix">Protocol lookup</a></li>
+<li><a href="#sources">Reproduction and sources</a></li>
 </ol>
 </details>
 
-## 1. Identify the two accesses
+{% include gpu-flow.html diagram="reuse" %}
+
+## 1. When can the Tensor Core read B?
 {: #paths}
 
-Start with the storage that will be read or overwritten. Which operation touches it first? Which thread issues the second operation? If an engine does the work asynchronously, which event tells the second thread it can proceed?
+Suppose several threads write matrix B to shared memory with `st.shared`. A different thread issues the matrix multiply. Even if the issuer runs later, what guarantees that the Tensor Core sees every writer’s new values?
 
 * **Execution order** establishes which operation may be issued next. **Memory order** determines which effects the observer may rely on. A relaxed barrier arrival can communicate progress. Publishing ordinary writes through that signal also requires appropriate memory ordering.
 * **Scope** identifies the participating threads. PTX distinguishes CTA (thread block), cluster, GPU and system scope. The synchronizing operations’ scopes must cover their participants. A wider scope does not give a thread an address it can access.
@@ -43,6 +47,8 @@ The diagram follows the payload, descriptor and completion signal separately. Wh
 
 {% include fence-diagrams.html diagram="proxies" %}
 
+Follow **SMEM → Tensor Core** in the diagram. Each writer issues `fence.proxy.async.shared::cta` to order its ordinary writes before the async read. The writers then meet the issuer at a CTA barrier. This lets the issuer know that every writer has published its part of B.
+
 ## 2. From Ampere register fragments to Blackwell TMEM
 {: #evolution}
 
@@ -51,14 +57,17 @@ The diagram follows the payload, descriptor and completion signal separately. Wh
 | Architecture | Who moves the inputs and issues the matrix work? | Where does the accumulator live? |
 | --- | --- | --- |
 | Ampere, `sm_80` | Participating lanes issue their own `cp.async` copies. A warp executes `mma.sync` collectively. A multistage kernel can overlap copies for the next tile with MMA on the current tile. | Each lane holds a fragment in registers. The issuing thread waits for its copy groups, then threads synchronize if other lanes or warps will consume the tile. |
-| Hopper, `sm_90a` | One thread can launch a TMA transfer. A warpgroup of 128 threads issues WGMMA collectively and tracks groups of asynchronous MMAs. | Accumulator fragments remain in the warpgroup’s registers. A specialized kernel can redistribute register capacity between producer and compute warpgroups with `setmaxnreg`. |
+| Hopper, `sm_90a` | [One elected thread](/blog/tma-issuer/#election) can launch a TMA transfer. A warpgroup of 128 threads issues WGMMA collectively and tracks groups of asynchronous MMAs. | Accumulator fragments remain in the warpgroup’s registers. A specialized kernel can redistribute register capacity between producer and compute warpgroups with `setmaxnreg`. |
 | Blackwell Ultra, `sm_103a` | One designated thread can issue a `tcgen05.mma` or `tcgen05.cp` for a supported one- or two-CTA configuration. Separate warps can stage data, issue matrix work and run the epilogue. | The accumulator resides in TMEM. Epilogue warps load it into registers collectively. Issuer count, matrix width and the number of cooperating epilogue warps are distinct quantities. |
 
 </div>
 
-The corresponding disassembly makes the changes in ownership visible. The Ampere probes contain `LDGSTS.E.128`, `LDGDEPBAR` and `DEPBAR.LE` on the copy path, and `HMMA.16816.F32` on the matrix path. Hopper shows `ELECT` with `UTMALDG.1D` for the tile load, and `WARPGROUP.ARRIVE`, `HGMMA.64x8x16.F32` and `WARPGROUP.DEPBAR.LE` for matrix work. Blackwell shows `ELECT`, `UTCHMMA` and `UTCBAR` in the MMA probe, and `UTCCP.T.S` followed by `UTCBAR` in a separate copy probe. Select a generation to follow its data path.
+Select a generation to follow the tile. Watch what happens to the accumulator when it moves from per-lane registers to TMEM.
 
 {% include fence-diagrams.html diagram="evolution" %}
+
+<details class="fence-reference" markdown="1">
+<summary>Look up PTX versions and target architectures</summary>
 
 PTX language versions and GPU targets evolve independently. For example, the following read-restricted alias fence first appears in PTX 9.5 even though its minimum target is `sm_90`. [PTX fence version and target notes](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#parallel-synchronization-and-communication-instructions-membar)
 
@@ -76,12 +85,17 @@ PTX language versions and GPU targets evolve independently. For example, the fol
 
 </div>
 
+</details>
+
 ## 3. Read PTX fences in a B300 disassembly
 {: #instructions}
 
-The original report used **CUDA 13.2, ptxas 13.2.86** targeting **`sm_103a`**, followed by `nvdisasm -c -hex`. The tables give representative sequences from that report. The same PTX can lower differently depending on the compiler, surrounding operations and live dependencies. Instruction counts and scoreboard assignments describe the selected compilation. Source-level ordering and completion requirements follow the PTX specification.
+For B’s shared-memory stores, open the cross-proxy table. For D’s completion signal, look up `tcgen05.commit` in the [barrier and tensor instructions](#tensor-controls).
 
-### Generic memory, scope and restricted fences
+The examples below use `ptxas` 13.2.86 targeting `sm_103a`, followed by `nvdisasm -c -hex`. PTX specifies what a program can rely on. The exact SASS sequence and scoreboard slots depend on the compiler, surrounding instructions and live dependencies.
+
+<details class="fence-reference" open markdown="1">
+<summary>Generic memory, scope and restricted fences</summary>
 
 <div class="fence-table" role="region" tabindex="0" aria-label="Scoped thread fences and machine instructions" markdown="1">
 
@@ -100,7 +114,10 @@ The original report used **CUDA 13.2, ptxas 13.2.86** targeting **`sm_103a`**, f
 
 A concrete choice follows from the last three rows. If a neighboring CTA pulls data from the producer’s shared allocation, the producer can release the local shared-memory writes before signaling, and the consumer can acquire cluster shared memory after observing the signal. If the payload includes global-memory writes, that narrower pair only covers the shared part.
 
-### Cross-proxy fences and tensor-map operands
+</details>
+
+<details class="fence-reference" markdown="1">
+<summary>Cross-proxy fences and tensor-map operands</summary>
 
 <div class="fence-table" role="region" tabindex="0" aria-label="Proxy fences and tensor-map operands" markdown="1">
 
@@ -118,7 +135,10 @@ A concrete choice follows from the last three rows. If a neighboring CTA pulls d
 
 </div>
 
+</details>
+
 ### Execution barriers and tensor controls
+{: #tensor-controls}
 
 <div class="fence-table" role="region" tabindex="0" aria-label="Barrier and tensor completion instructions" markdown="1">
 
@@ -134,12 +154,14 @@ A concrete choice follows from the last three rows. If a neighboring CTA pulls d
 
 </div>
 
-In the report’s scoreboard notation, `WR=SBx` assigns a dependency slot and `WAIT=SBx` waits for it. The slot number can change when an instruction moves. A `NOP` bearing a wait can enforce a real dependency. See the three small compile-only examples for sequences also checked with CUDA 13.1.115 and 13.2.86. [Ampere source]({{ '/assets/code/gpu-fences/ampere.ptx' | relative_url }}) · [Hopper source]({{ '/assets/code/gpu-fences/hopper.ptx' | relative_url }}) · [Blackwell source]({{ '/assets/code/gpu-fences/blackwell.ptx' | relative_url }})
+In the scoreboard notation, `WR=SBx` assigns a dependency slot and `WAIT=SBx` waits for it. A `NOP` bearing a wait can enforce a real dependency. You can check the instruction sequences in the [three PTX probes](#sources).
 
 ## 4. Four patterns for handing tensor work to another thread
 {: #handoffs}
 
-The two thread-sync fences attach tensor work to an intervening execution-order event. On the producer side, `before_thread_sync` keeps preceding asynchronous tensor work before the signal. On the consumer side, `after_thread_sync` orders subsequent tensor work after the observed signal. Whether the producer must also **finish** its operation depends on the operand pair and issuing warps.
+Consider how the epilogue releases D. After `wait::ld` completes, `before_thread_sync` keeps the warp’s TMEM reads before its signal on `empty`. The MMA issuer waits for that phase, then uses `after_thread_sync` to keep the next MMA after the wait.
+
+The signal connects the threads. The two fences order the tensor operations on either side. Whether a producer also needs to wait for **completion** depends on the operand pair and issuing warps.
 
 <div class="fence-table" role="region" tabindex="0" aria-label="Four tensor handoff patterns" markdown="1">
 
@@ -156,6 +178,11 @@ The relay matters when the warp that observes one stage’s completion also cont
 
 ## 5. Match the operand before relying on same-warp pipelining
 {: #pairs}
+
+A K-loop often feeds the first MMA’s output **D** to the next MMA as accumulator **C**. With a matching CTA group, accumulator address and shape, the same warp can issue the next MMA without a separate completion wait. Reading that location as **A** instead falls outside this rule and requires explicit completion.
+
+<details class="fence-reference" markdown="1">
+<summary>See all 13 ordered TMEM operand pairs and their conditions</summary>
 
 PTX lists specific pairs of asynchronous instructions from the **same warp** whose accesses to particular TMEM operands are ordered. The entries below use `N` for the CTA-group setting, C for the accumulator read by an MMA and D for its output. RAW is read-after-write, WAR is write-after-read, and WAW is write-after-write.
 
@@ -179,14 +206,24 @@ PTX lists specific pairs of asynchronous instructions from the **same warp** who
 
 </div>
 
-A K-loop commonly uses the fifth row. The first MMA writes D and the next reads that accumulator as C. If the next MMA instead reads the same location as **A**, the dependency falls outside that row and requires explicit completion. The table also concerns **TMEM**. The shared-memory reads of `tcgen05.mma` and `tcgen05.cp` use the async proxy and follow their own ordering rules. [PTX pipelined pairs](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#tcgen05-memory-consistency-model-pipelined-instructions) · [Shared-memory accesses](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#tcgen05-memory-consistency-model-smem-access)
+The fifth row is the K-loop example. These [pipelined pairs](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#tcgen05-memory-consistency-model-pipelined-instructions) cover TMEM operands. [Shared-memory accesses](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#tcgen05-memory-consistency-model-smem-access) by `tcgen05.mma` and `tcgen05.cp` use the async proxy and follow their own ordering rules.
 
-Three additional rules cover common code outside the table. First, a same-thread commit tracks prior `mma`, `cp` or `shift` with matching CTA-group size. Second, the corresponding `wait::ld` or `wait::st` tracks earlier loads or stores by that thread. Third, a **true register dependency** from `tcgen05.ld` to an instruction using its result is respected directly. That last rule does not establish a memory-reuse signal for another writer. Before freeing TMEM columns, account for all outstanding operations using them and synchronize with the warp that will deallocate them. [Completion pairings](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#tcgen05-memory-consistency-model-pipelined-instructions-implicit) · [Register dependencies](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#tcgen05-memory-consistency-model-canonical-sync-patterns-reg-dependency-same-thread)
+</details>
+
+For a single issuing thread, [the completion rules](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#tcgen05-memory-consistency-model-pipelined-instructions-implicit) depend on the operation.
+
+* A commit tracks earlier `mma`, `cp` or `shift` work with the matching CTA-group size.
+* A `wait::ld` or `wait::st` tracks that thread’s earlier loads or stores.
+* A [true register dependency](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#tcgen05-memory-consistency-model-canonical-sync-patterns-reg-dependency-same-thread) lets an instruction use the result of `tcgen05.ld` directly. Another writer still needs a signal before it can reuse the memory.
+
+Before freeing TMEM columns, account for all outstanding operations using them and synchronize with the warp that will deallocate them.
 
 ## 6. A complete tile transfer and reuse
 {: #example}
 
-Consider `D = A × B` in one CTA. A producer warp P writes A into TMEM. Writer threads place B in shared memory. A designated thread M issues the MMA and its commit. Epilogue warps E load D back into registers. The three shared-memory barriers have independent phases. **Ready** counts the producers signaling that A is available. **Full** expects one MMA-completion arrival. **Empty** counts the epilogue readers releasing D.
+Consider `D = A × B` in one CTA. A producer warp P writes A into TMEM. Writer threads place B in shared memory. A designated thread M issues the MMA and its commit. Epilogue warps E load D back into registers.
+
+The three shared-memory barriers have independent phases. **Ready** counts the producers signaling that A is available. **Full** expects one MMA-completion arrival. **Empty** counts the epilogue readers releasing D.
 
 {% include fence-diagrams.html diagram="handoff" %}
 
@@ -229,8 +266,25 @@ Consider `D = A × B` in one CTA. A producer warp P writes A into TMEM. Writer t
 ## 8. Sources and reproduction
 {: #sources}
 
-The technical tables adapt the supplied B300 report. Its SASS record uses CUDA 13.2.86 targeting `sm_103a`. The original also reports comparisons with `sm_100a`. The three downloadable probes in section 3 reproduce selected paths independently. The tables identify newer PTX features separately where the source report provides specification coverage only.
+The B300 report compared `sm_103a` with `sm_100a` using CUDA 13.2.86. The three **PTX 9.0** probes below reproduce selected paths independently. The listed instructions appeared with CUDA 13.1.115 and 13.2.86. These are offline disassemblies. They give no timing or throughput measurements.
+
+| Target and source | Instructions to look for |
+| --- | --- |
+| [Ampere PTX](/assets/code/gpu-fences/ampere.ptx) · `sm_80` | The copy path contains `LDGSTS.E.128`, `LDGDEPBAR` and `DEPBAR.LE`. The matrix path contains `HMMA.16816.F32`. |
+| [Hopper PTX](/assets/code/gpu-fences/hopper.ptx) · `sm_90a` | The load uses `ELECT` and `UTMALDG.1D`. The matrix path contains `WARPGROUP.ARRIVE`, `HGMMA.64x8x16.F32` and `WARPGROUP.DEPBAR.LE`. |
+| [Blackwell PTX](/assets/code/gpu-fences/blackwell.ptx) · `sm_103a` | The MMA probe shows `ELECT`, `UTCHMMA` and `UTCBAR`. The separate copy probe shows `UTCCP.T.S` followed by `UTCBAR`. |
+
+To reproduce the B300 example, download the Blackwell file and run both tools from the same CUDA Toolkit.
+
+```sh
+ptxas -arch=sm_103a blackwell.ptx -o blackwell.cubin
+nvdisasm -c -hex blackwell.cubin
+```
+
+### References
 
 * NVIDIA’s [PTX ISA 9.5 memory model](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#memory-consistency-model), [fence instruction reference](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#parallel-synchronization-and-communication-instructions-membar), and [tensor-map publication instruction](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#parallel-synchronization-and-communication-instructions-tensormap-cp-fenceproxy) define the memory and proxy ordering contracts.
 * The [tcgen05 memory consistency model](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#tcgen05-memory-consistency-model) and [issue granularity table](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#tcgen05-issue-granularity) specify operand pairing, completion and thread participation. NVIDIA’s [Blackwell Ultra architecture article](https://developer.nvidia.com/blog/inside-nvidia-blackwell-ultra-the-chip-powering-the-ai-factory-era/) describes the TMEM capacity and two-CTA capability.
 * The original report credits the GPIDL UTC instruction descriptions (§§6–12) for its scoreboard interpretation, Yifan Yang’s discussion for the distinction between memory ordering and execution ordering, and the Feishu `tcgen05-sync` example for the illustrated handoff. [GPU Memory Consistency Model, Yifan Yang](https://yang-yifan.github.io/blogs/memory_model/memory_model.html)
+
+[All blog posts](/blog/)

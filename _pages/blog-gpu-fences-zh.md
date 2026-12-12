@@ -1,6 +1,6 @@
 ---
 layout: single
-fence_diagrams: true
+gpu_article: fences
 type: blog-translation
 title: "从 Ampere 到 B300：一块矩阵数据要经过哪些 fence？"
 permalink: /blog/gpu-fences/zh/
@@ -15,6 +15,8 @@ excerpt: "沿着一块矩阵从全局内存走到 Tensor Memory，再回到寄�
 设想一个 B300 GEMM：加载 warp 把下一块矩阵搬进共享内存，MMA 发射线程让 Tensor Core 开始计算，写回 warp 从 Tensor Memory 取出累加结果。现在能复用输入缓冲区了吗？写回线程能读取自己的目标寄存器了吗？这两个问题都在问“完成没有”，但要等的硬件操作、结果的位置和观察完成的线程都不同。
 
 [B300 八章图文报告](/blog/gpu-fences/report/) · [三代架构图](#fd-title-evolution) · [B300 交接图](#fd-title-handoff) · [SASS 实验](#sass-probes)
+
+{% include gpu-flow.html diagram="reuse" %}
 
 ## 三代 GPU 把同一块 tile 交给谁？
 

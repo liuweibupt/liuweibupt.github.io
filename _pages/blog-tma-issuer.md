@@ -1,5 +1,6 @@
 ---
 layout: single
+gpu_article: tma
 type: blog
 lang: en-US
 alternate:
@@ -9,95 +10,171 @@ alternate:
 title: "Who Issues a TMA Copy? Warp Election in CUTLASS"
 permalink: /blog/tma-issuer/
 author_profile: true
-excerpt: "Follow a Hopper or Blackwell TMA load from a CUTLASS producer warp to the elected lane, then compare four issue predicates in SASS."
+excerpt: "Why does a test for lane zero sometimes produce a loop? Compare elect.sync, the hardware lane ID, and threadIdx.x in Hopper and Blackwell disassembly."
 ---
 
-A Tensor Memory Accelerator (TMA) load moves a whole tile from global to shared memory. One thread can submit the request while other warps work on an earlier tile. In CUTLASS, the kernel chooses a producer warp, then an election chooses the lane that issues each copy. Why make that choice explicit when a test for lane zero seems to describe the same job?
+One thread can ask the Tensor Memory Accelerator (TMA) to move a whole tile from global to shared memory while other warps work on an earlier tile. CUTLASS assigns the load to a warp, then uses `elect.sync` to choose one lane to issue the copy.
 
-The difference shows up in the generated machine code. I compiled the same one-dimensional TMA load with four issue predicates. Both the election and a test of the hardware lane ID produced a single issue path on Hopper and Blackwell. A test of the low bits of `threadIdx.x` produced a loop around the TMA instruction, even though it picks the same lane as the hardware lane-ID test in a one-dimensional block.
+Why not just pick lane zero? In a one-dimensional block, testing the hardware lane ID and checking the low five bits of `threadIdx.x` both pick lane zero. In my experiment, **the hardware ID test led straight to the load, but the low-bit test produced a loop around it**.
 
-## Choose a warp, then choose an issuer
+<details class="article-contents">
+<summary>On this page</summary>
+<ol>
+<li><a href="#predicates">Four issue predicates</a></li>
+<li><a href="#lane-id">A warp across two rows</a></li>
+<li><a href="#election">Election in CUTLASS</a></li>
+<li><a href="#completion">Waiting for the tile</a></li>
+<li><a href="#sass-loop">The loop in SASS</a></li>
+<li><a href="#registers">Register counts</a></li>
+<li><a href="#reproduce">Reproduce the builds</a></li>
+</ol>
+</details>
 
-Here is the control structure for a one-dimensional block of complete warps. The example assumes a ready pipeline stage, a configured barrier, and valid copy operands. `issue_tile_copy` stands for one TMA instruction.
+{% include gpu-flow.html diagram="issuer" %}
+
+## Which of the four predicates produce a loop?
+{: #predicates}
+
+I compiled four kernels that issue the same `cp.async.bulk.tensor.1d` load. I kept the tensor map, coordinate, shared-memory destination and barrier address fixed. Only the condition for issuing the copy changed.
+
+| Issue predicate | Loop | Registers |
+| --- | :---: | ---: |
+| `elect_one()` using `elect.sync` | No | 4 |
+| Physical `%laneid == 0` | No | 4 |
+| `(threadIdx.x & 31) == 0` | Yes | 4 |
+| `flags_by_x[threadIdx.x] != 0` | Yes | 8 |
+
+The results matched across all four builds with CUDA 12.8.93 and 13.1.115 targeting Hopper (`sm_90`) and Blackwell (`sm_100`). The last column gives the per-thread register count that `ptxas -v` reported for each kernel.
+
+The last row is a control. A flag read from memory can select multiple lanes even in a one-dimensional block. How can the test in the third row also select multiple lanes? Give the block a second row of threads.
+
+## How can the same test pick two lanes in one warp?
+{: #lane-id}
+
+Launch a block with `dim3(48, 2, 1)`. Each row has 48 threads. Physical warp 1 covers linear thread ranks 32 through 63, so it straddles the two rows. Look for threads whose x coordinate is divisible by 32.
+
+{% include warp-lanes.html %}
+
+Lane 0 has x = 32 and lane 16 has x = 0. Both threads, at ranks 32 and 48, pass `(threadIdx.x & 31) == 0`. If they use identical copy operands, they request the same transfer twice.
+
+### Can a broadcast from lane zero fix the index?
+
+[Both CUTLASS warp-index helpers][warp] start with `threadIdx.x / 32`. The plain `canonical_warp_idx()` returns each lane’s quotient. The synchronized `canonical_warp_idx_sync()` broadcasts lane zero’s quotient with `__shfl_sync(0xffffffff, value, 0)`.
+
+In a one-dimensional GEMM block, all 32 lanes in a full warp already get the same quotient. Broadcasting makes its common origin explicit to the compiler, which can then treat the producer and consumer branches as warp-uniform. The [shuffle rules][shuffle] require all non-exited lanes named in the mask to execute the same shuffle with that mask. The source lane must participate.
+
+In our two-row block, broadcasting gives every lane in warp 1 the correct index of 1. But warp 2 starts at (16, 1). Its lane zero broadcasts 0, so warps 0 and 2 can both claim the same task. **A broadcast makes the value uniform even when the index is wrong.**
+
+For an arbitrary block shape, compute the linear thread rank with x varying fastest, then derive the warp and lane. On these GPUs, `warpSize` is 32.
+
+```cpp
+unsigned rank = threadIdx.x + blockDim.x *
+                (threadIdx.y + blockDim.y * threadIdx.z);
+unsigned warp = rank / warpSize;
+unsigned lane = rank % warpSize;
+```
+
+## How does CUTLASS choose the issuer?
+{: #election}
+
+Return to a one-dimensional block of full warps at a converged point. Assume a ready pipeline stage, a configured barrier and valid copy operands. Here `issue_tile_copy` stands for one TMA instruction.
 
 ```cpp
 int warp = cutlass::canonical_warp_idx_sync();
-if (warp == producer_warp) {             // Same decision in every lane of this warp
-    if (cute::elect_one_sync()) {         // True for one participating lane
+if (warp == 0) {
+    if (cute::elect_one_sync()) {
         issue_tile_copy(tensor_map, coords, shared_tile, stage_barrier);
     }
 }
 ```
 
-The outer condition gives the job to one warp within the block. Election alone would produce one issuer **per participating warp**. In PTX, `elect.sync d|p, membermask` returns the elected lane ID in `d` and makes predicate `p` true only in that lane. A fixed member mask gives a deterministic choice. PTX leaves the winning lane number unspecified. Even the lowest participating lane must test its predicate to find out whether it won. The CUTLASS helper uses the full warp mask on the `sm_90`-and-later instruction path and returns the predicate. [PTX election semantics](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#parallel-synchronization-and-communication-instructions-elect-sync) · [CuTe election helper](https://github.com/NVIDIA/cutlass/blob/2e602843e75100d0e03934efb386b3e1e35d7907/include/cute/arch/cluster_sm90.hpp#L179-L200)
+The outer `if` assigns the tile to warp 0. The inner `if` selects one lane in that warp. Drop the outer test and you get one issuer **per participating warp**. That works for four warps loading four different tiles. Give them the same tile and they submit four copies.
 
-In the CUTLASS v4.5.1 Hopper cooperative GEMM, the warp assigned the mainloop load role calls the collective. Inside the collective, one elected lane acquires each write stage and submits the A and B copies against its barrier. There is also a `warp_idx == 0 && lane_predicate` branch near kernel entry. That branch **prefetches the TMA descriptors**. The tile transfers are the two later calls to `copy`. [Hopper role selection and prefetch](https://github.com/NVIDIA/cutlass/blob/2e602843e75100d0e03934efb386b3e1e35d7907/include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized_cooperative.hpp#L381-L414) · [Mainloop dispatch](https://github.com/NVIDIA/cutlass/blob/2e602843e75100d0e03934efb386b3e1e35d7907/include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized_cooperative.hpp#L598-L639) · [Election](https://github.com/NVIDIA/cutlass/blob/2e602843e75100d0e03934efb386b3e1e35d7907/include/cutlass/gemm/collective/sm90_mma_tma_gmma_ss_warpspecialized.hpp#L315-L325) · [A and B copies](https://github.com/NVIDIA/cutlass/blob/2e602843e75100d0e03934efb386b3e1e35d7907/include/cutlass/gemm/collective/sm90_mma_tma_gmma_ss_warpspecialized.hpp#L370-L387)
+### Who participates in the election?
 
-The Blackwell SM100 warp-specialized GEMM also dispatches a mainloop load warp. Its collective acquires a stage, obtains the barrier, and then elects one lane **inside** the K-tile loop for the A and B copies. The two implementations place the election at different points while preserving one issuer per copy. These are public CUTLASS implementations. Establishing which path a particular closed-source cuBLAS kernel uses requires inspecting that kernel’s binary. [Blackwell mainloop dispatch](https://github.com/NVIDIA/cutlass/blob/2e602843e75100d0e03934efb386b3e1e35d7907/include/cutlass/gemm/kernel/sm100_gemm_tma_warpspecialized.hpp#L615-L646) · [Blackwell stage acquisition and copies](https://github.com/NVIDIA/cutlass/blob/2e602843e75100d0e03934efb386b3e1e35d7907/include/cutlass/gemm/collective/sm100_mma_warpspecialized.hpp#L605-L625)
+[PTX 8.0 introduced `elect.sync`][elect] for SM90 and later. The instruction `elect.sync d|p, mask` writes the elected lane ID to `d` and sets `p` to true only in that lane. The probe uses `elect.sync _|p, mask` to discard the ID.
 
-## Why broadcast the warp index?
+A fixed member mask gives a deterministic choice. PTX leaves the winning lane number unspecified, so even the lowest participating lane must check its predicate.
 
-For its one-dimensional thread layout, CUTLASS computes `threadIdx.x / 32` and broadcasts lane zero’s value with `__shfl_sync(0xffffffff, value, 0)`. At run time all 32 lanes of a complete warp already have the same quotient. The shuffle makes its common origin explicit to the compiler, so it can treat subsequent producer and consumer role decisions as warp-uniform. Election gives one lane a true predicate and the others a false predicate. [CUTLASS warp-index helper](https://github.com/NVIDIA/cutlass/blob/2e602843e75100d0e03934efb386b3e1e35d7907/include/cutlass/cutlass.h#L124-L143) · [PTX shuffle semantics](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-shfl-sync)
+Suppose only odd-numbered lanes enter a branch. Testing `lane_id == 0` there drops the copy entirely and can leave a consumer waiting for data. [CuTe’s no-argument `elect_one_sync()`][helper] uses a full mask, which also violates the participation rules in that branch. To elect within the subgroup, use a ballot before the branch to identify its members. Have those lanes execute the same election with the resulting mask.
 
-The launch shape matters. In a block with `dim3(48, 2)`, physical warp 1 covers linear thread ranks 32 through 63. Its first 16 lanes have `(x, y) = (32…47, 0)`, and its remaining lanes have `(x, y) = (0…15, 1)`. Both ranks 32 and 48 pass `(threadIdx.x & 31) == 0`. Physical warp 2 starts at `(16, 1)`, so broadcasting its lane zero’s `threadIdx.x / 32` yields 0 even though its warp index is 2. The shuffle faithfully broadcasts the value it was given.
+### Where do the A and B copies happen?
 
-For a general 3D block, derive the warp and lane from CUDA’s x-fastest linear thread rank. On these GPUs a warp has 32 lanes.
+Two CUTLASS v4.5.1 GEMMs place the election at different points. Both pick one issuer per copy.
 
-```cpp
-unsigned rank = threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);
-unsigned warp = rank / warpSize;
-unsigned lane = rank % warpSize;
-```
+* **Hopper SM90.** Near the entry to the cooperative GEMM, the `warp_idx == 0 && lane_predicate` branch [prefetches TMA descriptors][prefetch]. To find the tile transfers, follow the [load warp into the mainloop][sm90-dispatch]. The [elected lane][sm90-elect] acquires each write stage and [submits the A and B copies][sm90-copies] against its barrier.
+* **Blackwell SM100.** The warp-specialized GEMM also [assigns a mainloop load warp][sm100-dispatch]. Inside the K-tile loop, the collective acquires a stage, obtains its barrier, then [elects one lane to submit both copies][sm100-copies].
 
-If the algorithm needs to broadcast that warp index, use a mask describing the actual participants and an active source lane. In the full-warp example above, the helper is called at a converged point. Every lane named in the election mask must reach the election. A shuffle also requires the named non-exited lanes to reach the same operation with the same mask, and its chosen source must participate. A full mask inside a lane-dependent branch can violate those requirements. For example, if only odd-numbered lanes enter a branch, testing for physical lane zero there drops the copy entirely. A consumer waiting for those bytes could then stall. For an intentional subgroup, use a ballot before divergence to establish its membership, then elect among those lanes with the resulting mask. [PTX election semantics](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#parallel-synchronization-and-communication-instructions-elect-sync) · [PTX shuffle semantics](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-shfl-sync)
+These paths come from public CUTLASS implementations. To identify the path in a particular cuBLAS kernel, inspect the binary that version of cuBLAS dispatches.
 
-## When a TMA issue turns into a loop
+## When can the consumer read the tile?
+{: #completion}
 
-PTX describes which threads execute a copy. At the SASS level, the native load in this example is `UTMALDG.1D` with operands in warp-shared uniform registers (`UR`). The reverse tensor store uses `UTMASTG` and tracks completion through a bulk async-group. The experiment below concerns loads. A kernel can supply a predicate that is true in several lanes, and each lane that reaches the PTX instruction requests a transfer. When the compiler cannot establish that at most one lane issues the copy, it can *peel* the active lanes. Each iteration elects a pending lane, issues one request, removes that lane from the pending set, and branches back if any remain. NVIDIA describes this lowering in its TMA programming guide. [CUDA guide to single-thread TMA issue](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/async-copies.html#using-tma-to-transfer-one-dimensional-arrays)
+Election settles who issues the copies. The consumer still needs to know when the bytes have arrived. In the [Hopper tutorial][tutorial], one thread registers the combined byte count of tiles A and B, then issues two copies.
 
-Here is the issue loop in the `threadIdx.x` version on `sm_90`, with the predicate-update instructions abbreviated. The backward branch targets the election immediately before the load.
+In the Hopper GEMM above, the [CUTLASS pipeline][pipeline] already handles the accounting.
 
-```text
-0x00b0  @P0 ELECT P1, URZ, PT
-0x00c0      UTMALDG.1D [UR4], [UR8]
-            ... update the pending-lane predicate P0 ...
-0x00f0  @P0 BRA.U.ANY 0xb0
-```
+1. `producer_acquire` waits for a free stage. Its designated leader calls `arrive_and_expect_tx` with the expected byte count.
+2. The A and B loads share the stage’s full barrier. Each completed transfer credits its bytes to that barrier.
+3. Consumers wait for the matching barrier phase, read shared memory and release the stage for reuse.
 
-With one requesting lane, that lane can complete in one iteration. With multiple requesting lanes, the loop serializes their requests. Seeing a loop in a cubin tells you which paths the binary supports. The runtime predicates determine how often a warp follows the back edge.
+Registering the total again next to the `copy` calls would double the expected byte count and could leave consumers waiting. For the next handoff, see [when the epilogue can read the MMA result](/blog/gpu-fences/report/en/#example).
 
-## Four predicates, four compilation targets
+## Spot the backward branch in SASS
+{: #sass-loop}
 
-I kept the tensor map, coordinate, shared-memory destination, and barrier address identical across four kernel entry points. Each contains the same `cp.async.bulk.tensor.1d` global-to-shared load. I compiled each with CUDA 12.8.93 and 13.1.115 for both Hopper (`sm_90`) and Blackwell (`sm_100`). The loop decisions and register counts below matched in all four builds. [Download the CUDA probe]({{ '/assets/code/tma-issuer-probe.cu' | relative_url }})
+Every thread that executes `cp.async.bulk.tensor` requests a transfer. The [native instruction][sass] for this load, `UTMALDG.1D`, issues one request with operands in warp-shared uniform registers (`UR`). The reverse store uses `UTMASTG` and tracks completion through a bulk async-group. This experiment covers loads only.
 
-| Issue predicate | SASS loop around TMA? | Registers per thread |
-| --- | --- | ---: |
-| `elect_one()` using PTX `elect.sync` | No | 4 |
-| Physical `%laneid == 0` | No | 4 |
-| `(threadIdx.x & 31) == 0` | Yes | 4 |
-| `flags_by_x[threadIdx.x] != 0` | Yes | 8 |
+When the compiler cannot prove that at most one lane issues the copy, it can generate a [peeling loop][tma]. Each iteration elects one pending lane, issues its request and removes it from the pending set. If any lanes remain, execution branches back to the election.
 
-For the elected case, SASS contains an `ELECT`, an exit for the other lanes, and one straight-line TMA issue. For physical lane zero, an `S2R` read of `SR_LANEID` and a comparison select the issuer. The two remaining versions contain an election *inside* the peel loop. The runtime flag can select several lanes even in a one-dimensional block. It serves as a control where preserving per-lane issue semantics matters.
+Follow the `threadIdx.x` version from `0xb0` to `0xf0`. The diagram abbreviates the instructions that update predicate `P0`.
 
-To reproduce one build, run these commands from the directory containing the downloaded source. Change the toolkit on your path and the architecture flag for the other three combinations.
+{% include tma-issue-loop.html %}
+
+When requests remain, `BRA.U.ANY` targets `0xb0`, putting `UTMALDG.1D` inside the loop. One requesting lane needs only one iteration. If several lanes request transfers at runtime, the loop issues them one at a time.
+
+**An `ELECT` alone doesn’t tell you whether there’s a loop.** The elected version also contains an `ELECT`. The other lanes exit and the winner issues the load directly. The physical lane-zero version uses an `S2R` read of `SR_LANEID` and a comparison, then issues the load directly too.
+
+## What changes the register count?
+{: #registers}
+
+The elected and x-coordinate versions both used four registers despite their different control flow. All four kernels had uniform operands. None spilled registers or needed an `R2UR` transfer from a general-purpose register to a uniform register.
+
+In a separate CUDA 12.8.93 build for `sm_90`, I changed the load coordinate from the kernel parameter `x` to `x + threadIdx.x`. The elected kernel still had no loop, but it now used `R2UR`. The predicate determines who can issue the load. The source of the coordinate affects how the compiler prepares the operands.
+
+In a full GEMM, descriptors, coordinates, tile iterators and barrier state can stay live across iterations. Depending on register pressure, the [Hopper cooperative schedule][budget] sets producer/consumer budgets of 40/232 or 24/240 registers per thread. Producers reduce their allocation with `setmaxnreg.dec`, and consumers request more space for accumulators with `setmaxnreg.inc`.
+
+## Reproduce the four builds
+{: #reproduce}
+
+[Download the CUDA probe]({{ '/assets/code/tma-issuer-probe.cu' | relative_url }}) and run these commands from its directory using tools from the same CUDA Toolkit.
 
 ```sh
-nvcc -std=c++17 -O3 -arch=sm_90 -cubin -Xptxas=-v tma-issuer-probe.cu -o probe.cubin
+nvcc -std=c++17 -O3 -arch=sm_90 -cubin -Xptxas=-v \
+  tma-issuer-probe.cu -o probe.cubin
 cuobjdump --dump-sass probe.cubin
 ```
 
-This is a disassembly-only probe. It omits tensor-map setup, barrier initialization, and completion waits. The observations describe compiler output. Kernel latency, occupancy, and application speedup require a runnable pipeline and measurements.
+Switch the target to `sm_100` for Blackwell. Repeat both builds with CUDA 12.8.93 and 13.1.115 to compare with the table.
 
-## Election and the register budget
+This probe is for disassembly only. It omits tensor-map setup, barrier initialization and completion waits. The register counts alone tell us little about execution time.
 
-Election establishes how many lanes can enter the issue path. Register allocation also depends on where the operands come from. For the uniform operands in the four-way comparison, all builds reported zero spill loads and stores, and none needed an `R2UR` transfer from a general-purpose register to a uniform register. The x-coordinate predicate generated a loop at exactly the same four-register count as the elected case. In a separate CUDA 12.8.93 `sm_90` build, changing the coordinate from `x` to `x + threadIdx.x` made the elected kernel use `R2UR`. Its TMA issue still had no peel loop.
-
-In a full GEMM, descriptors, coordinates, tile iterators, and barrier state can stay live across iterations. Extra general-purpose registers or spills can matter to the producer. CUTLASS’s Hopper cooperative schedule sets producer/consumer register requirements to 40/232 or 24/240 registers per thread depending on register pressure. The schedule uses `setmaxnreg.dec` on the producer side and `setmaxnreg.inc` on the consumer side to redistribute the register budget. The probe’s four or eight registers describe small kernels in isolation. To assess a change in a real kernel, inspect its SASS and assembler resource report together, then measure its effect with the target launch shape. [CUTLASS register budgets](https://github.com/NVIDIA/cutlass/blob/2e602843e75100d0e03934efb386b3e1e35d7907/include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized_cooperative.hpp#L147-L151)
-
-## Who accounts for completion?
-
-Once the issuer is chosen, the stage still needs a completion protocol. In the Hopper CUTLASS pipeline above, `producer_acquire` waits until the write stage is free, and its designated leader calls `arrive_and_expect_tx` for the configured transaction byte count. The A and B loads use that stage’s full barrier, which tracks their transferred bytes. Consumers wait for the appropriate phase before reading shared memory and later release the stage for reuse. Adding another expected-byte update around the copies would charge the same transfers twice and could leave consumers waiting. [CUTLASS producer acquisition](https://github.com/NVIDIA/cutlass/blob/2e602843e75100d0e03934efb386b3e1e35d7907/include/cutlass/pipeline/sm90_pipeline.hpp#L508-L524)
-
-When reading a TMA kernel, I first find the warp assigned to load the tile, then follow its lane predicate to the copy and its stage barrier to the consumer. That path establishes who submits the work and when the tile is safe to read. Disassembly then shows what it costs the compiler to express that choice on a particular target.
+When reading a GEMM, I first find the warp that owns the tile, the lane that submits the copy and the thread that registers the bytes. Then I look for the load, backward branches and `R2UR` in SASS. To evaluate spills, occupancy, latency or application speedup, check the kernel’s assembler report and measure performance with the target launch shape.
 
 [All blog posts]({{ '/blog/' | relative_url }})
+
+[warp]: https://github.com/NVIDIA/cutlass/blob/2e602843e75100d0e03934efb386b3e1e35d7907/include/cutlass/cutlass.h#L124-L143
+[shuffle]: https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-shfl-sync
+[elect]: https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#parallel-synchronization-and-communication-instructions-elect-sync
+[helper]: https://github.com/NVIDIA/cutlass/blob/2e602843e75100d0e03934efb386b3e1e35d7907/include/cute/arch/cluster_sm90.hpp#L179-L200
+[prefetch]: https://github.com/NVIDIA/cutlass/blob/2e602843e75100d0e03934efb386b3e1e35d7907/include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized_cooperative.hpp#L381-L414
+[sm90-dispatch]: https://github.com/NVIDIA/cutlass/blob/2e602843e75100d0e03934efb386b3e1e35d7907/include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized_cooperative.hpp#L598-L639
+[sm90-elect]: https://github.com/NVIDIA/cutlass/blob/2e602843e75100d0e03934efb386b3e1e35d7907/include/cutlass/gemm/collective/sm90_mma_tma_gmma_ss_warpspecialized.hpp#L315-L325
+[sm90-copies]: https://github.com/NVIDIA/cutlass/blob/2e602843e75100d0e03934efb386b3e1e35d7907/include/cutlass/gemm/collective/sm90_mma_tma_gmma_ss_warpspecialized.hpp#L370-L387
+[sm100-dispatch]: https://github.com/NVIDIA/cutlass/blob/2e602843e75100d0e03934efb386b3e1e35d7907/include/cutlass/gemm/kernel/sm100_gemm_tma_warpspecialized.hpp#L615-L646
+[sm100-copies]: https://github.com/NVIDIA/cutlass/blob/2e602843e75100d0e03934efb386b3e1e35d7907/include/cutlass/gemm/collective/sm100_mma_warpspecialized.hpp#L605-L625
+[tutorial]: https://github.com/NVIDIA/cutlass/blob/2e602843e75100d0e03934efb386b3e1e35d7907/examples/cute/tutorial/hopper/wgmma_tma_sm90.cu#L149-L177
+[pipeline]: https://github.com/NVIDIA/cutlass/blob/2e602843e75100d0e03934efb386b3e1e35d7907/include/cutlass/pipeline/sm90_pipeline.hpp#L508-L524
+[sass]: https://docs.nvidia.com/cuda/cuda-binary-utilities/index.html#hopper-instruction-set
+[tma]: https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/async-copies.html#using-tma-to-transfer-one-dimensional-arrays
+[budget]: https://github.com/NVIDIA/cutlass/blob/2e602843e75100d0e03934efb386b3e1e35d7907/include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized_cooperative.hpp#L147-L151

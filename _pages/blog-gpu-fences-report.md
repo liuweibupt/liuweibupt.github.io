@@ -4,42 +4,44 @@ type: blog-translation
 title: "NVIDIA B300 的 Fence 与同步：从一块矩阵读懂 Blackwell"
 permalink: /blog/gpu-fences/report/
 lang: zh-CN
-fence_diagrams: true
+gpu_article: fences
 alternate:
   url: /blog/gpu-fences/report/en/
   lang: en-US
   label: English
-excerpt: "跟踪一次矩阵计算中的写入、发射、完成和复用，读懂三代 GPU 的硬件通路、PTX 排序规则与 B300 的 SASS。"
+excerpt: "写回 warp 何时可以读矩阵乘的结果？下一轮又何时可以覆盖它？沿着 B300 的两次交接，对照 PTX 和 SASS。"
 ---
 
-B300 上的一次矩阵乘有两个容易混淆的“完成”。Tensor Core 把结果 D 写进 Tensor Memory（TMEM）时，写回 warp **可以开始读 D**。等这个 warp 把 D 搬进自己的寄存器，下一轮矩阵乘才**可以覆盖 D**。如果两个时刻共用一个“完成”标志，下一轮可能在上一轮还没读完时就覆盖结果。
+在 B300 上，Tensor Core 把矩阵乘（MMA）的结果 D 写进 Tensor Memory（TMEM）。写回 warp 收到完成通知，就可以开始读 D。下一轮矩阵乘能立刻覆盖这块空间吗？
 
-这两个时刻对应两条不同的硬件路径。沿着一块矩阵走一圈，就能看清哪些指令负责排序，哪些事件真正代表操作完成。可以先看[六步交接图](#fd-title-handoff)，也可以从下面的访存图开始。
+**还得等写回 warp 读完。** 这条流水线用两个 barrier 区分这两个时刻。矩阵乘完成时，`full` 通知写回 warp 可以读 D。等它把 D 读进寄存器，再用 `empty` 通知发射线程可以复用这块 TMEM。
 
-<details class="fence-contents" open>
-<summary>报告目录</summary>
+<details class="article-contents">
+<summary>文章目录</summary>
 <ol>
-<li><a href="#paths">一块数据的四个问题</a></li>
-<li><a href="#evolution">三代架构与指令谱系</a></li>
-<li><a href="#instructions">PTX 与 B300 机器指令对照</a></li>
-<li><a href="#thread-sync">跨线程交接的四种情形</a></li>
-<li><a href="#pipelining">同一 warp 的 13 组操作数依赖</a></li>
+<li><a href="#paths">数据如何交给下一线程</a></li>
+<li><a href="#evolution">三代 GPU 的数据路径</a></li>
+<li><a href="#instructions">PTX 与 SASS 对照</a></li>
+<li><a href="#thread-sync">跨线程交接</a></li>
+<li><a href="#pipelining">同一 warp 的 13 组依赖</a></li>
 <li><a href="#tile">一次矩阵乘的六步交接</a></li>
-<li><a href="#matrix">按生产者和消费者查同步方式</a></li>
-<li><a href="#experiments">复现实验与规范出处</a></li>
+<li><a href="#matrix">按读写双方查同步方式</a></li>
+<li><a href="#experiments">复现实验与参考资料</a></li>
 </ol>
 </details>
 
-## 一、一块数据的四个问题
+{% include gpu-flow.html diagram="reuse" %}
+
+## 一、写完 B，Tensor Core 就能读了吗？
 {: #paths}
 
-假设若干线程用普通的 `st.shared` 写入矩阵 B，另一个线程发射矩阵乘，让 Tensor Core 从共享内存中读 B。要判断它能否读到新值，可以逐项回答四个问题。
+假设几个线程用 `st.shared` 把矩阵 B 写进共享内存，另一个线程发射矩阵乘。即使发射时间比最后一次写入晚，Tensor Core 也未必能读到新值。先把这次交接拆成四个问题。
 
 <div class="fence-table fence-table--compact" role="region" tabindex="0" aria-label="数据交接的四个问题" markdown="1">
 
 | 要问什么 | 在这个例子里 |
 | --- | --- |
-| 谁先执行？数据何时可见？ | 发射线程必须等到所有写 B 的线程交出数据。仅仅在时间上晚一点发射，不能证明 Tensor Core 能看见新值。 |
+| 谁先执行？数据何时可见？ | 写线程要让异步读取能看见新值。发射线程还要等所有写线程完成这一步。 |
 | 哪些线程之间通信？ | 这里的写线程和发射线程属于同一 CTA（线程块）。跨 CTA 的通信还要看它们是否同属一个 cluster，以及所选 scope 能否覆盖双方。 |
 | 数据放在哪里？ | B 在共享内存，A 和累加器 D 可以在 TMEM。TMEM 有自己的寻址和操作数排序规则。 |
 | 双方怎样访问这块存储？ | 普通共享内存写走 generic proxy，矩阵乘对 B 的共享内存读走 async proxy；同一地址的这两条访问路径需要建立顺序。 |
@@ -48,20 +50,26 @@ B300 上的一次矩阵乘有两个容易混淆的“完成”。Tensor Core 把
 
 {% include fence-diagrams.html diagram="proxies" %}
 
-在图里先找 **SMEM → Tensor Core**。写 B 的每个线程可以用 `fence.proxy.async.shared::cta` 把自己的写入交给 async proxy。然后，写线程和发射线程在 CTA barrier 会合。前者把**两条访问路径**接起来，后者把**不同的线程**接起来。换成 TMA 读描述符时，又多了一个 tensormap proxy；虚拟地址别名、fabric 和只读访问也各有自己的规则。判断是否需要跨 proxy fence，要看具体指令是否已经提供了隐含排序。[PTX 内存模型](https://docs.nvidia.com/cuda/parallel-thread-execution/#memory-consistency-model) · [tcgen05 如何访问共享内存](https://docs.nvidia.com/cuda/parallel-thread-execution/#tcgen05-memory-consistency-model-smem-access)
+沿图中的 **SMEM → Tensor Core** 看这次交接。写入 B 和读取 B 走两条不同的访存路径，写入和发射也分属不同线程。
+
+1. **让异步读取看见 B。** 每个写线程执行 `fence.proxy.async.shared::cta`，把自己的普通写入排在 [Tensor Core 的异步读取](https://docs.nvidia.com/cuda/parallel-thread-execution/#tcgen05-memory-consistency-model-smem-access)之前。
+2. **让发射线程等齐写线程。** 写线程和发射线程在 CTA barrier 会合。等所有写线程都执行过这条 fence，发射线程就可以提交矩阵乘。
+
+换成 TMA 加载时，读取描述符还会经过 tensormap proxy。虚拟地址别名、fabric 和只读访问也各有规则。查 [PTX 内存模型](https://docs.nvidia.com/cuda/parallel-thread-execution/#memory-consistency-model) 时，先确认具体指令是否已提供所需的跨 proxy 排序。
 
 ## 二、从 Ampere 到 Hopper，再到 Blackwell
 {: #evolution}
 
-在三幅架构图之间切换，可以一直盯住两个位置：**谁发起搬运或矩阵乘，累加结果又留在哪里？**
+切换下图中的架构，比较谁发起搬运、谁发射矩阵乘，以及累加结果放在哪里。
 
 {% include fence-diagrams.html diagram="evolution" %}
 
 - **Ampere（SM80）。** 参与搬运的线程各自发起 `cp.async`，提交和等待自己的拷贝组。随后整个 warp 协同执行 `mma.sync`，每个 lane 留下累加器的一部分。典型多级 GEMM 用共享内存中的环形缓冲区让搬运与计算重叠；其他 warp 如果也要读这块 tile，需要另外建立交接。
-- **Hopper（SM90a）。** 一个生产者线程就能让 TMA 搬整块 tile，barrier 记录到达的事务字节。另一侧四个 warp 共同发起 WGMMA，结果分布在这 128 个线程的寄存器里。生产者、消费者可以通过 `setmaxnreg` 调整寄存器配额。
+- **Hopper（SM90a）。** [一个生产者线程](/blog/tma-issuer/zh/#election)就能让 TMA 搬整块 tile，barrier 记录到达的事务字节。另一侧四个 warp 共同发起 WGMMA，结果分布在这 128 个线程的寄存器里。生产者、消费者可以通过 `setmaxnreg` 调整寄存器配额。
 - **Blackwell Ultra（B300，SM103）。** 一个指定线程可以发射 `tcgen05.mma`，Tensor Core 将累加结果写入每 SM 256 KiB 的 TMEM。搬运、发射和写回于是可以交给不同 warp。实际分几个角色取决于内核；将 D 从 TMEM 读回寄存器的 `tcgen05.ld` 仍是 warp 集体指令。[Hopper 调优指南](https://docs.nvidia.com/cuda/hopper-tuning-guide/) · [Blackwell Ultra 架构](https://developer.nvidia.com/blog/inside-nvidia-blackwell-ultra-the-chip-powering-the-ai-factory-era/) · [tcgen05 发射粒度](https://docs.nvidia.com/cuda/parallel-thread-execution/#tcgen05-issue-granularity)
 
-### 指令是在哪一代加入的？
+<details class="fence-reference" markdown="1">
+<summary>查阅各条指令的 PTX 版本和目标架构</summary>
 
 PTX 版本说明一种写法何时进入语言，SM 目标说明它可以在哪些架构上运行。例如，PTX 9.5 新增的一种 alias fence 可以用于 SM90；它的规范版本比目标 GPU 更新。
 
@@ -82,17 +90,21 @@ PTX 版本说明一种写法何时进入语言，SM 目标说明它可以在哪�
 
 表中 9.3–9.5 的新形式来自手册。报告中的 CUDA 13.2 编译实验覆盖的是该工具链接受的 PTX 版本。[PTX 指令与目标版本记录](https://docs.nvidia.com/cuda/parallel-thread-execution/#parallel-synchronization-and-communication-instructions-membar) · [PTX 版本记录](https://docs.nvidia.com/cuda/parallel-thread-execution/#release-notes)
 
+</details>
+
 ## 三、PTX 与 B300 机器指令对照
 {: #instructions}
 
-先从要满足的条件选一张表。PTX 一栏说明程序可以依赖的语义，SASS 一栏列出新报告在 `sm_103a` 上观察到的指令片段。具体排列、记分牌号和是否出现单独的 opcode，会随上下文和工具链变化。
+回到 D 的例子。要找矩阵乘的完成通知，可以直接看[下方的 `tcgen05` 表](#tensor-controls)。要查写入 B 时的 `fence.proxy.async.shared::cta`，展开第二张表。
+
+PTX 规定程序能依赖的顺序和完成条件。SASS 一栏列出 CUDA 13.2.86 为 `sm_103a` 生成的指令片段。换一版工具链或调整周围的代码，指令排列、记分牌号，甚至某条 fence 有没有独立的机器指令，都可能变化。
 
 <details class="fence-reference" open markdown="1">
-<summary>线程之间发布普通内存：通用 fence</summary>
+<summary>通用 fence 如何发布普通内存写入</summary>
 
 <div class="fence-table" role="region" tabindex="0" aria-label="通用 fence 指令对照" markdown="1">
 
-| PTX | 报告中的 B300 SASS | 何时使用 |
+| PTX | B300 SASS 示例 | 何时使用 |
 | --- | --- | --- |
 | `fence.{release,acq_rel}.cta` ／ `fence.acquire.cta` | 前者可见 `MEMBAR.ALL.CTA`；后者的独立示例为 `NOP` | 在同一 CTA 内分别约束发布侧或获取侧。数据仍需借助标志或 barrier 交给另一线程。 |
 | `fence.{release,acquire,acq_rel}.{cluster,gpu}` | release 示例有 `MEMBAR.ALL.GPU`、`ERRBAR`、`CGAERRBAR`；acquire 示例有 `CCTL.IVALL`；acq_rel 合并两段 | 范围覆盖双方的普通访存。cluster 拼写也可能生成 GPU 级机器指令。 |
@@ -106,11 +118,11 @@ PTX 版本说明一种写法何时进入语言，SM 目标说明它可以在哪�
 </details>
 
 <details class="fence-reference" markdown="1">
-<summary>同一存储的两种访问方式：async、TensorMap、alias 与 fabric</summary>
+<summary>跨 proxy 访问同一地址（async、TensorMap、alias 和 fabric）</summary>
 
 <div class="fence-table" role="region" tabindex="0" aria-label="跨代理 fence 指令对照" markdown="1">
 
-| 访问路径或指令 | 报告中的指令片段 | 涉及的数据 |
+| 访问路径或指令 | B300 SASS 示例 | 涉及的数据 |
 | --- | --- | --- |
 | `fence.proxy.async` | `MEMBAR.ALL.GPU`、`FENCE.VIEW.ASYNC.S` | generic 和 async 之间的排序，可通过下列空间限定缩小范围。 |
 | `fence.proxy.async.shared::cta` ／ `.shared::cluster` | `MEMBAR.ALL.CTA` 或 `MEMBAR.ALL.GPU`，再接 `FENCE.VIEW.ASYNC.S` | 共享内存中的矩阵 B 等数据。不同发射线程之间还要建立执行顺序。 |
@@ -125,11 +137,11 @@ PTX 版本说明一种写法何时进入语言，SM 目标说明它可以在哪�
 </details>
 
 <details class="fence-reference" markdown="1">
-<summary>让其他线程收到事件：CTA barrier、mbarrier、cluster barrier</summary>
+<summary>线程间通知（CTA barrier、mbarrier 和 cluster barrier）</summary>
 
 <div class="fence-table" role="region" tabindex="0" aria-label="执行同步指令对照" markdown="1">
 
-| 机制 | 报告中的指令片段 | 等待什么 |
+| 机制 | B300 SASS 示例 | 等待什么 |
 | --- | --- | --- |
 | `bar.sync` 或有参与计数的 named barrier | `BAR.SYNC.DEFER_BLOCKING` | 参与线程到达，并对覆盖的普通访存排序。异步矩阵乘和 TMA 有各自的完成机制。 |
 | `mbarrier.arrive` | `SYNCS.ARRIVE.TRANS64…`；cluster release 可有额外 `MEMBAR` | 登记一次或指定计数的 arrival。release 形式还能发布相应的先前访问。 |
@@ -140,11 +152,14 @@ PTX 版本说明一种写法何时进入语言，SM 目标说明它可以在哪�
 
 </details>
 
-**第五代 Tensor Core 的五种同步操作**可以用三个动作来记：等自己的 TMEM 搬运，通知别人矩阵工作已完成，以及把张量操作排在交接信号的正确一侧。
+### 五种 tcgen05 同步操作
+{: #tensor-controls}
+
+`wait` 等本线程的 TMEM 读写完成，`commit` 安排矩阵计算等操作的完成通知。两条 `fence` 分别约束信号发出前和接收后的操作顺序。
 
 <div class="fence-table" role="region" tabindex="0" aria-label="第五代 Tensor Core 五种同步操作" markdown="1">
 
-| PTX | 完成条件或顺序 | 报告中的 B300 SASS 线索 |
+| PTX | 完成条件或顺序 | B300 SASS 线索 |
 | --- | --- | --- |
 | `tcgen05.wait::st.sync.aligned` | warp 按规定共同执行，每个线程等待自己之前的 TMEM store 完成 | `STTM` 后见 `FENCE.VIEW.ASYNC.T`，后续指令可带记分牌等待。 |
 | `tcgen05.wait::ld.sync.aligned` | 同样由 warp 共同执行，每个线程等待自己的 TMEM load 完成 | `LDTM` 使用写记分牌，后续使用者或 `NOP` 可等待该槽位。 |
@@ -159,7 +174,9 @@ PTX 版本说明一种写法何时进入语言，SM 目标说明它可以在哪�
 ## 四、如何把一次张量操作交给另一个线程？
 {: #thread-sync}
 
-以写回 warp 交还 D 为例。它要先等自己的 TMEM load 完成，然后发送 `empty`。下一轮的发射线程要先看到 `empty`，随后才能发起覆盖 D 的 MMA。两个 thread-sync fence 把张量操作放在信号的两侧；真正让两个线程发生联系的是这次发出和观察信号的事件。
+写回 warp 先用 `wait::ld` 等自己的读取完成，再用 `before_thread_sync` 把这次读取排在发送 `empty` 之前。
+
+发射线程要等到本轮的 `empty`，再用 `after_thread_sync` 把下一次 MMA 排在等待之后。**写回 warp 和发射线程靠 `empty` 传递消息**，两条 fence 各自约束本线程的操作。
 
 <div class="fence-table fence-table--compact" role="region" tabindex="0" aria-label="跨线程交接的四种情形" markdown="1">
 
@@ -210,9 +227,11 @@ CUDA 13.2 的归档手册还没有列出末三行。对较早版本的源代码�
 
 </details>
 
-**还有两类顺序值得单独记。** 同一线程的 `mma/cp/shift` 与其配套的 commit 隐式有序，`ld/st` 与其配套的 wait 也隐式有序。PTX 将这五种数据操作列为异步指令，将分配、释放、交还分配许可、fence、wait 和 commit 列入同步指令；commit 指令本身提交后，它安排的 arrival 要到受跟踪工作完成时才发生。
+### 一条指令发射后，还要等什么？
 
-另一类是寄存器真依赖。如果同一线程下一条算术指令直接读 `tcgen05.ld` 的目标寄存器，PTX 保证这条依赖成立。可是，要通知别人覆盖原来的 TMEM 地址，必须等到对这块**存储**的读取完成。使用寄存器值和交回存储所有权是两个事件。[等待与 commit 的隐式排序](https://docs.nvidia.com/cuda/parallel-thread-execution/#tcgen05-memory-consistency-model-pipelined-instructions-implicit) · [同线程寄存器依赖](https://docs.nvidia.com/cuda/parallel-thread-execution/#tcgen05-memory-consistency-model-canonical-sync-patterns-reg-dependency-same-thread)
+**等待和通知。** 同一线程的 `mma/cp/shift` 与配套的 commit 隐式有序，`ld/st` 与配套的 wait 也隐式有序。PTX 把这五种数据操作列为异步指令，把分配、释放、交还分配许可、fence、wait 和 commit 列为同步指令。即使 commit 本身已经执行完，它安排的 arrival 也要等受跟踪的工作完成才会发生。
+
+**寄存器真依赖。** 如果同一线程下一条算术指令直接读 `tcgen05.ld` 的目标寄存器，PTX 保证这条依赖成立。要通知别的线程覆盖原来的 TMEM 地址，必须等到对这块**存储**的读取完成。使用寄存器值和交回存储所有权是两个事件。[等待与 commit 的隐式排序](https://docs.nvidia.com/cuda/parallel-thread-execution/#tcgen05-memory-consistency-model-pipelined-instructions-implicit) · [同线程寄存器依赖](https://docs.nvidia.com/cuda/parallel-thread-execution/#tcgen05-memory-consistency-model-canonical-sync-patterns-reg-dependency-same-thread)
 
 ## 六、一次矩阵乘的六步交接
 {: #tile}
@@ -234,7 +253,11 @@ CUDA 13.2 的归档手册还没有列出末三行。对较早版本的源代码�
 
 </div>
 
-下面是④到⑥的控制流伪代码。三个 barrier 都已初始化，`wait_phase` 表示重试直到**本轮**的阶段完成。ready 和 empty 的预期 arrival 数与真实发信号线程数匹配；如果每 warp 只由一名代表发信号，该代表必须先获得整个 warp 完成的保证。full 每轮只登记一次 MMA commit 的 arrival。
+### 跟踪第 4 到第 6 步的信号
+
+下面的伪代码假设三个 barrier 都已初始化。`wait_phase` 会重试，直到**本轮**的阶段完成。
+
+`full` 每轮只登记一次 MMA commit 的 arrival。`ready` 和 `empty` 则按实际发信号的线程数登记。如果每个 warp 只派一名代表发信号，它必须先确认整个 warp 已经完成。
 
 ```text
 M：tcgen05.mma(A, B, D)
@@ -252,7 +275,9 @@ M：wait_phase(empty, empty_phase)
    issue_next_mma_using(D)
 ```
 
-如果改由 TMA 将 B 从全局内存加载到共享内存，输入侧还要为该阶段登记**事务字节数**。例如，搬运 16 KiB 就为相应的拷贝登记 16,384 字节；阶段要等预期 arrival 和未完成字节都归零。MMA commit 给 full 的是一次 **arrival**。混用这两种记账方式，会让读者等待一个尚未就绪、或永远无法完成的阶段。[mbarrier 的阶段完成条件](https://docs.nvidia.com/cuda/parallel-thread-execution/#parallel-synchronization-and-communication-instructions-mbarrier-phase-completion)
+### 换成 TMA 加载 B 时，barrier 还要等什么？
+
+如果由 TMA 把 B 从全局内存搬进共享内存，输入侧还要为该阶段登记**事务字节数**。例如，搬运 16 KiB 就为相应的拷贝登记 16,384 字节；阶段要等预期 arrival 和未完成字节都归零。MMA commit 给 full 的是一次 **arrival**。混用这两种记账方式，可能导致消费者过早开始读取，或者一直等不到阶段完成。[mbarrier 的阶段完成条件](https://docs.nvidia.com/cuda/parallel-thread-execution/#parallel-synchronization-and-communication-instructions-mbarrier-phase-completion)
 
 ## 七、按生产者和消费者查同步方式
 {: #matrix}
@@ -294,7 +319,7 @@ M：wait_phase(empty, empty_phase)
 
 </div>
 
-用同一版本的工具执行以下两行即可检查 B300 示例。三个程序用来编译、反汇编；这里没有测量上卡延迟或吞吐。
+下载表中的 Blackwell PTX 后，在文件所在目录运行以下命令。三个程序都只用于离线编译和反汇编，实验没有测量 GPU 上的延迟或吞吐量。
 
 ```sh
 ptxas -arch=sm_103a blackwell.ptx -o blackwell.cubin

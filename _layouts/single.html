@@ -14,7 +14,7 @@ layout: default
   {% endunless %}
 {% endif %}
 
-<div id="main"{% if page.url == '/' %} class="home-layout"{% endif %} role="main">
+<div id="main"{% if page.url == '/' %} class="home-layout"{% elsif page.gpu_article %} class="gpu-article"{% endif %} role="main">
   {% include sidebar.html %}
 
   <article class="page" itemscope itemtype="http://schema.org/CreativeWork">
@@ -58,7 +58,7 @@ layout: default
 
       <section class="page__content" itemprop="text">
         {% if page.alternate %}
-          <p><a href="{{ page.alternate.url | relative_url }}" lang="{{ page.alternate.lang }}" hreflang="{{ page.alternate.lang }}">{{ page.alternate.label | escape }}</a></p>
+          <p class="article-language"><a href="{{ page.alternate.url | relative_url }}" lang="{{ page.alternate.lang }}" hreflang="{{ page.alternate.lang }}">{{ page.alternate.label | escape }}</a></p>
         {% endif %}
         {% if page.collection == 'publications' and page.thumbnail %}
           <figure class="lw-single-paper-figure">
