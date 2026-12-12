@@ -1,0 +1,33 @@
+{% assign zh = false %}{% if page.lang == "zh-CN" %}{% assign zh = true %}{% endif %}
+<figure class="pr-fig pr-slots" aria-labelledby="slots-title" markdown="0">
+  <figcaption id="slots-title">{% if zh %}20 个流水线槽位去了哪里？{% else %}Where did 20 pipeline slots go?{% endif %}</figcaption>
+  <p>{% if zh %}教学示例。每格代表一个微操作的机会，按类别归组。选择一类查看下一层。{% else %}Illustration. Each cell is one opportunity to process a micro-op. Select a category to investigate it.{% endif %}</p>
+  <div class="pr-tiles" aria-hidden="true">
+    {% assign slots = "F F F F B B B B B B B B B B S S R R R R" | split: " " %}
+    {% for key in slots %}<b class="slot-{{ key }}">{{ key }}</b>{% endfor %}
+  </div>
+  {% assign data = "F;Frontend Bound;前端受限;4;20|B;Backend Bound;后端受限;10;50|S;Bad Speculation;错误推测;2;10|R;Retiring;成功退休;4;20" | split: "|" %}
+  <div class="pr-switch" data-switch>
+    <div class="pr-buttons" hidden>
+      {% for item in data %}{% assign row = item | split: ";" %}
+      <button type="button" aria-controls="slots-{{ row[0] }}" aria-pressed="{% if row[0] == 'B' %}true{% else %}false{% endif %}"><b class="slot-{{ row[0] }}">{{ row[0] }}</b> {% if zh %}{{ row[2] }}{% else %}{{ row[1] }}{% endif %} <strong>{{ row[4] }}%</strong></button>
+      {% endfor %}
+    </div>
+    {% for item in data %}{% assign row = item | split: ";" %}
+    <div id="slots-{{ row[0] }}" class="pr-reading">
+      <b>{{ row[1] }} · {{ row[3] }} / 20</b>
+      {% case row[0] %}
+      {% when "F" %}
+      {% if zh %}前端没能及时供给微操作。整段时间没有供给，先查取指延迟、指令缓存和 iTLB。持续供给却填不满，查取指与译码带宽。{% else %}The front end supplied too few micro-ops. For periods with no delivery, inspect fetch latency, I-cache and iTLB misses. For partial delivery, inspect fetch and decode bandwidth.{% endif %}
+      {% when "B" %}
+      {% if zh %}后端接不住新的微操作。先区分执行资源和访存。前者查端口争用、依赖链，后者沿下图定位读写。{% else %}The back end could not accept more micro-ops. Separate execution limits from memory stalls. Check port pressure and dependencies for the former, loads and stores for the latter.{% endif %}
+      <div class="pr-route"><span>Backend</span><span>Memory Bound</span><span>L1 / L2 / L3 / DRAM / Store</span></div>
+      {% when "S" %}
+      {% if zh %}错误路径占用了槽位，流水线恢复也要时间。区分分支预测失败和 Machine Clears，再用采样定位热点分支。{% else %}Wrong-path work and recovery used these slots. Separate branch mispredictions from machine clears, then sample the hot branches.{% endif %}
+      {% when "R" %}
+      {% if zh %}这些微操作退休了。继续看基础操作、微码和浮点或向量指令。退休比例高时，也值得查每份输出是否重复做了工作。{% else %}These micro-ops retired. Check base operations, microcode and FP or vector instructions. A high retiring fraction can still include redundant work per output.{% endif %}
+      {% endcase %}
+    </div>
+    {% endfor %}
+  </div>
+</figure>

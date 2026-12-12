@@ -1,31 +1,34 @@
-{% assign overlap_zh = false %}
-{% if page.lang == "zh-CN" %}{% assign overlap_zh = true %}{% endif %}
-{% assign overlap_starts = "50,25,0" | split: "," %}
-<figure class="profiling-overlap" aria-labelledby="overlap-title" markdown="0">
-  <figcaption id="overlap-title">{% if overlap_zh %}最早何时能开始计算 B？{% else %}How soon can we start computing B?{% endif %}</figcaption>
-  <p>{% if overlap_zh %}双缓冲示意图。计算 A 从时刻 0 开始，预取 B 使用另一块缓冲区。两步各需 50 个时间单位。{% else %}Double-buffering model. Computation on A starts at time 0. We prefetch B into a second buffer. Each step takes 50 time units.{% endif %}</p>
+{% assign zh = false %}{% if page.lang == "zh-CN" %}{% assign zh = true %}{% endif %}
+<figure class="pr-fig pr-pipeline" aria-labelledby="pipeline-title" markdown="0">
+  <figcaption id="pipeline-title">{% if zh %}下一块 B 到达前，矩阵单元要空等多久？{% else %}How long does the matrix unit wait for tile B?{% endif %}</figcaption>
+  <p>{% if zh %}双缓冲示意。计算 A 和搬运 B 各用 50 个时间单位。两者都结束才能计算 B。{% else %}Double-buffer example. Computing A and copying B each take 50 units. Both must finish before computation on B starts.{% endif %}</p>
   <fieldset>
-    <legend>{% if overlap_zh %}选择开始预取 B 的时刻{% else %}Choose when to start prefetching B{% endif %}</legend>
-    <div class="overlap-controls">
-      {% for start in overlap_starts %}
-      <input type="radio" id="prefetch-{{ start }}" name="prefetch" value="{{ start }}" aria-controls="overlap-result"{% if forloop.first %} checked{% endif %}>
-      <label for="prefetch-{{ start }}">t = {{ start }}</label>
+    <legend>{% if zh %}选择核心 0 开始预取 B 的时刻{% else %}Start the prefetch on core 0 at{% endif %}</legend>
+    <div class="pr-time">
+      {% assign starts = "50 25 0" | split: " " %}
+      {% for t in starts %}
+      <input type="radio" name="start" id="prefetch-{{ t }}" value="{{ t }}" aria-controls="overlap-result"{% if forloop.first %} checked{% endif %}>
+      <label for="prefetch-{{ t }}">t = {{ t }}</label>
       {% endfor %}
-      <div class="overlap-plot" aria-hidden="true">
-        {% for i in (0..4) %}
-        <span style="left: {{ i | times: 25 }}%">{{ i | times: 25 }}</span>
-        {% endfor %}
-        <b>{% if overlap_zh %}计算 A{% else %}Compute A{% endif %}</b>
-        <b>{% if overlap_zh %}预取 B{% else %}Prefetch B{% endif %}</b>
+      <div class="pr-gantt" aria-hidden="true">
+        <b>{% if zh %}时间{% else %}Time{% endif %}</b>
+        <div class="pr-axis">{% for t in (0..6) %}<span>{{ t | times: 25 }}</span>{% endfor %}</div>
+        <strong>{% if zh %}核心 0{% else %}Core 0{% endif %}</strong>
+        <b>Tensor</b><div class="pr-lane"><i>A</i><i class="pr-idle"></i><i>B</i></div>
+        <b>DMA</b><div class="pr-lane"><i class="pr-dma">B</i></div>
+        <b>Vector</b><div class="pr-lane"><i class="pr-vector">A</i></div>
+        <b>Scalar</b><div class="pr-lane"><i class="pr-scalar"></i><i class="pr-scalar"></i></div>
+        <strong>{% if zh %}核心 1 · 预取已提前{% else %}Core 1 · early prefetch{% endif %}</strong>
+        <b>Tensor</b><div class="pr-lane"><i>A</i><i>B</i></div>
+        <b>DMA</b><div class="pr-lane"><i class="pr-dma">B</i></div>
       </div>
       <div id="overlap-result" role="status" aria-atomic="true">
-        {% for start in overlap_starts %}
-        <div class="start-{{ start }}">
-          <span>{% if overlap_zh %}重叠时长{% else %}Time in parallel{% endif %} <b>{{ 50 | minus: start }}</b></span>
-          <span>{% if overlap_zh %}最早在 <b>t = {{ start | plus: 50 }}</b> 开始计算 B{% else %}Computation on B can start at <b>t = {{ start | plus: 50 }}</b>{% endif %}</span>
-        </div>
-        {% endfor %}
+        {% for t in starts %}<div class="start-{{ t }}">
+        {% if zh %}<span>重叠 <b>{{ 50 | minus: t }}</b></span><span>空等 <b>{{ t }}</b></span><span>开始算 B <b>t = {{ t | plus: 50 }}</b></span><span>搬运被覆盖 <b>{{ 50 | minus: t | times: 2 }}%</b></span>
+        {% else %}<span>Overlap <b>{{ 50 | minus: t }}</b></span><span>Idle <b>{{ t }}</b></span><span>B starts at <b>t = {{ t | plus: 50 }}</b></span><span>Copy hidden <b>{{ 50 | minus: t | times: 2 }}%</b></span>{% endif %}
+        </div>{% endfor %}
       </div>
     </div>
   </fieldset>
+  <p>{% if zh %}斜纹是核心 0 等 B 的时间。向量单元处理 A 的输出，标量单元做控制，两者在此例中都不阻塞 B。核心 1 始终在 t = 50 开始算 B。{% else %}Hatching marks core 0 waiting for B. Vector work on A and scalar control are independent of B here. Core 1 always starts B at t = 50.{% endif %}</p>
 </figure>

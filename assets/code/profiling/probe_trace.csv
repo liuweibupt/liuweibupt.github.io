@@ -1,0 +1,10 @@
+relative_start_ns,duration_ns,stream,operation
+0,41472,7,[CUDA memcpy Host-to-Device]
+4295293,1319689,7,"void chase<(int)1>(const Node *, Heads, Result *)"
+5619046,1184,7,[CUDA memcpy Device-to-Host]
+7883509,695300,7,"void chase<(int)2>(const Node *, Heads, Result *)"
+8579449,928,7,[CUDA memcpy Device-to-Host]
+10842440,365187,7,"void chase<(int)4>(const Node *, Heads, Result *)"
+11210827,928,7,[CUDA memcpy Device-to-Host]
+13475354,198241,7,"void chase<(int)8>(const Node *, Heads, Result *)"
+13681755,960,7,[CUDA memcpy Device-to-Host]

@@ -1,22 +1,21 @@
-{% assign zh = false %}
-{% if page.lang == "zh-CN" %}{% assign zh = true %}{% endif %}
-{% assign chains = "1,2,4,8" | split: "," %}
-<figure class="pr-figure" aria-labelledby="cost-title" markdown="0">
-  <figcaption id="cost-title">{% if zh %}GPU 每次加载的平均成本，越低越快{% else %}GPU cycles per load · lower is faster{% endif %}</figcaption>
-  <p>{% if zh %}每轮读 4,096 次，取 31 轮的中位数。两组横轴均为 0–300 周期。{% else %}Median of 31 runs with 4,096 loads each. Both scales run from 0 to 300 cycles.{% endif %}</p>
-  <div class="pr-pair pr-bars">
-    {% assign sizes = "256,32" | split: "," %}
-    {% for size in sizes %}
-    {% if forloop.first %}{% assign costs = "272.34,148.52,77.56,42.51" | split: "," %}
-    {% else %}{% assign costs = "39.75,21.26,12.76,10.13" | split: "," %}{% endif %}
-    <div>
-      <b>{{ size }} KiB</b>
-      {% for cost in costs %}
-      <div class="pr-row">
-        <span>{{ chains[forloop.index0] }} {% if zh %}链{% elsif forloop.first %}chain{% else %}chains{% endif %}</span>
-        <span class="pr-track" aria-hidden="true"><i style="width: {{ cost | divided_by: 3.0 | round: 3 }}%"></i></span>
-        <strong>{{ cost }}</strong>
-      </div>
+{% assign zh = false %}{% if page.lang == "zh-CN" %}{% assign zh = true %}{% endif %}
+<figure class="pr-fig" aria-labelledby="cost-title" markdown="0">
+  <figcaption id="cost-title">{% if zh %}独立地址越多，每次加载分摊的周期越少{% else %}More independent addresses reduce the cost per load{% endif %}</figcaption>
+  <p>{% if zh %}单线程，每轮 4,096 次加载。条形长度表示 31 轮中位数，越短越快。切换工作集时横轴随之变化。{% else %}One thread, 4,096 loads per run. Bars show the median of 31 runs. Shorter is faster. The axis changes with the working set.{% endif %}</p>
+  <div class="pr-switch" data-switch>
+    <div class="pr-buttons" hidden>
+      <button type="button" aria-controls="cost-large" aria-pressed="true">256 KiB</button>
+      <button type="button" aria-controls="cost-small" aria-pressed="false">32 KiB</button>
+    </div>
+    {% assign chains = "1 2 4 8" | split: " " %}
+    {% for c in (1..2) %}
+    {% if forloop.first %}{% assign costs = "272.34 148.52 77.56 42.51" | split: " " %}{% assign scale = 300 %}{% assign target = "large" %}{% assign size = 256 %}
+    {% else %}{% assign costs = "39.75 21.26 12.76 10.13" | split: " " %}{% assign scale = 40 %}{% assign target = "small" %}{% assign size = 32 %}{% endif %}
+    <div id="cost-{{ target }}" class="pr-cost">
+      <b>{{ size }} KiB · 0–{{ scale }} {% if zh %}周期 / 次{% else %}cycles per load{% endif %}</b>
+      {% for value in costs %}
+      <div class="pr-value"><span>{{ chains[forloop.index0] }} {% if zh %}链{% elsif forloop.first %}chain{% else %}chains{% endif %}</span>
+        <span class="pr-track" aria-hidden="true"><i style="width:{{ value | times: 100.0 | divided_by: scale | round: 4 }}%"></i></span><b>{{ value }}</b></div>
       {% endfor %}
     </div>
     {% endfor %}

@@ -1,0 +1,23 @@
+{% assign zh = false %}{% if page.lang == "zh-CN" %}{% assign zh = true %}{% endif %}
+{% if zh %}
+  {% assign titles = "8 MiB 依赖读 · ns，越短越好|256 MiB 依赖读 · ns，越短越好|256 MiB 连续读 · GB/s，越长越好" | split: "|" %}
+  {% assign locations = "本地 0|远端 1|交错" | split: "|" %}
+{% else %}
+  {% assign titles = "8 MiB dependent reads · ns, lower is better|256 MiB dependent reads · ns, lower is better|256 MiB streaming · GB/s, higher is better" | split: "|" %}
+  {% assign locations = "Local 0|Remote 1|Striped" | split: "|" %}
+{% endif %}
+{% assign results = "135.8 138.8 137.3|295.3 488.8 466.1|3628.1 2645.7 5229.8" | split: "|" %}
+<figure class="pr-fig pr-dies" aria-labelledby="dies-title" markdown="0">
+  <figcaption id="dies-title">{% if zh %}从 die 0 读数据，放在哪边快？{% else %}Reading from die 0, where should data live?{% endif %}</figcaption>
+  <p>{% if zh %}本地和远端分别把数据放在 die 0 和 die 1。默认的交错分配把数据分到两边。两组延迟图都从 0 到 500 ns，带宽图从 0 到 6,000 GB/s。{% else %}Local and remote place data on die 0 and die 1 respectively. Default striping uses both. Both latency plots span 0–500 ns. Bandwidth spans 0–6,000 GB/s.{% endif %}</p>
+  {% for title in titles %}
+    {% assign values = results[forloop.index0] | split: " " %}
+    {% if forloop.last %}{% assign scale = 6000 %}{% else %}{% assign scale = 500 %}{% endif %}
+    <div class="pr-series"><b>{{ title }}</b>
+      {% for value in values %}
+      <div class="pr-value"><span>{{ locations[forloop.index0] }}</span>
+        <span class="pr-track" aria-hidden="true"><i style="width:{{ value | times: 100.0 | divided_by: scale | round: 4 }}%"></i></span><b>{{ value }}</b></div>
+      {% endfor %}
+    </div>
+  {% endfor %}
+</figure>

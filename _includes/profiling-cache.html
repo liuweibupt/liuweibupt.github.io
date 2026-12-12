@@ -1,0 +1,17 @@
+<figure class="pr-fig pr-cache" aria-labelledby="cache-title" markdown="0">
+  <figcaption id="cache-title">{% if hist_zh %}换一代 GPU，同一批数据还放得进 L2 吗？{% else %}Can the same working set fit in L2 on another GPU?{% endif %}</figcaption>
+  <p>{% if hist_zh %}左边是整卡 L2，右边是四种工作集，单位均为 MiB。沿一列往下读，观察哪一代开始装得下。{% else %}Compare device L2 with four working sets, all in MiB. Follow a column to see where the data first fits.{% endif %}</p>
+  <div class="pr-capacity">
+    {% assign sizes = "2 8 32 64" | split: " " %}
+    <div><b>GPU</b><b>L2</b>{% for size in sizes %}<b>{{ size }}</b>{% endfor %}</div>
+    {% for card in site.data.profiling_cache %}{% if card.show == "1" %}
+    {% assign capacity = card.l2_mib | plus: 0 %}
+    <div><span>{{ card.model }}</span><b>{{ card.l2_mib }}</b>
+      {% for size in sizes %}{% assign mib = size | plus: 0 %}
+        {% if capacity >= mib %}<span class="pr-fit">✓</span>{% else %}<span class="pr-excess">×</span>{% endif %}
+      {% endfor %}
+    </div>
+    {% endif %}{% endfor %}
+  </div>
+  <p>{% if hist_zh %}<b>✓</b> 容量足够，实际命中还受映射和竞争影响。<b>×</b> 整个工作集放不下，部分访问仍可能命中。<a href="#cache-table">查各级容量与出处</a>{% else %}<b>✓</b> Fits by size. Mapping and contention still matter. <b>×</b> Too large to fit entirely. Some accesses can still hit. <a href="#cache-table">Capacities and sources</a>{% endif %}</p>
+</figure>

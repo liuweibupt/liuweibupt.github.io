@@ -1,26 +1,57 @@
-{% assign zh = false %}
-{% if page.lang == "zh-CN" %}{% assign zh = true %}{% endif %}
-<details class="pr-specs" markdown="0">
-  <summary>{% if zh %}查规格 · 7 款 GPU 的计算能力、显存和带宽{% else %}Reference · compute capability, memory and bandwidth for seven GPUs{% endif %}</summary>
-  <p>{% if zh %}数据来自 NVIDIA 的<a href="https://developer.nvidia.com/cuda/gpus">计算能力列表</a>和各型号链接的规格表，按单 GPU 计算。{% else %}Per GPU, from NVIDIA’s <a href="https://developer.nvidia.com/cuda/gpus">compute capability list</a> and the specifications linked in each row.{% endif %}</p>
-  <div class="fence-table">
-  <table>
-    <thead><tr>
-      <th>GPU</th>
-      <th>{% if zh %}计算能力{% else %}Compute capability{% endif %}</th>
-      <th>{% if zh %}显存 (GB){% else %}Memory (GB){% endif %}</th>
-      <th>{% if zh %}标称带宽上限 (GB/s){% else %}Peak bandwidth (GB/s){% endif %}</th>
-    </tr></thead>
-    <tbody>
-      {% assign hgx = "https://docs.nvidia.com/reference-architectures/hgx-ai-factory/components" %}
-      <tr><td><a href="https://images.nvidia.com/aem-dam/Solutions/Data-Center/l4/nvidia-ada-gpu-architecture-whitepaper-V2.02.pdf#page=13">GeForce RTX 4090</a></td><td>8.9</td><td>24</td><td>1,008</td></tr>
-      <tr><td><a href="https://www.nvidia.com/en-us/data-center/h100/">H100 SXM</a></td><td>9.0</td><td>80</td><td>3,350</td></tr>
-      <tr><td><a href="{{ hgx }}">H200 SXM</a></td><td>9.0</td><td>141</td><td>4,800</td></tr>
-      <tr><td><a href="{{ hgx }}">B200 SXM</a></td><td>10.0</td><td>180</td><td>8,000</td></tr>
-      <tr><td><a href="{{ hgx }}">B300 SXM</a></td><td>10.3</td><td>288</td><td>8,000</td></tr>
-      <tr><td><a href="https://www.nvidia.com/en-us/products/workstations/professional-desktop-gpus/rtx-pro-5000/">RTX PRO 5000 Blackwell</a></td><td>12.0</td><td>48 / 72</td><td>1,344</td></tr>
-      <tr><td><a href="https://www.nvidia.com/en-us/products/workstations/professional-desktop-gpus/rtx-pro-6000/">RTX PRO 6000 Blackwell Workstation Edition</a></td><td>12.0</td><td>96</td><td>1,792</td></tr>
-    </tbody>
-  </table>
+{% assign zh = false %}{% if page.lang == "zh-CN" %}{% assign zh = true %}{% endif %}
+{% assign cards = site.data.profiling_skus %}
+{% assign keys = "arch cc sm gb gb_s|cores cores_sm tc_gen tc_count watts|fp32 fp64 fp16_tensor|l1_smem_kib smem_kib regs32 tmem_kib l2_mib|warps threads blocks|memory gb bus_bits gb_s|link link_gb_s|chip process transistors_bn die_mm2" | split: "|" %}
+{% if zh %}
+  {% assign labels = "总览|核心与功耗|峰值算力|片上存储|并发上限|显存|互联|芯片" | split: "|" %}
+  {% assign titles = "架构,计算能力,SM,显存 GB,带宽 GB/s|CUDA 核心,每 SM 核心,Tensor 代际,Tensor 数,功耗 W|FP32,FP64,FP16 Tensor|L1 + 共享 KiB,共享上限 KiB,寄存器数,TMEM KiB,L2 MiB|Warp 数,线程数,线程块数|类型,容量 GB,位宽 bit,带宽 GB/s|互联,NVLink 双向 GB/s|芯片,制程,晶体管 十亿,面积 mm²" | split: "|" %}
+  {% assign tips = "每行对应一个具体版本，点击型号查来源。带宽为每块 GPU 的显存峰值。|数目和功耗均按整卡，只有每 SM 核心数例外。|单位 TFLOP/s。FP32、FP64 为常规计算，FP16 为稠密 Tensor 峰值。RTX 的 FP64 按 FP32 的 1/64 估算。累加精度见表后说明。|L2 按整卡，其余按每个 SM。寄存器按 32 位计，65,536 个相当于 256 KiB。|每个 SM 的架构上限。寄存器、共享内存和线程块形状会压低实际驻留数。|每块 GPU 的显存配置。部分产品还有其他容量，见表后说明。|每块 GPU 的 NVLink 双向总量。PCIe 版本不计入 NVLink。|晶体管数取芯片级公开数据。双芯片总数与单片面积不能直接比较。" | split: "|" %}
+{% else %}
+  {% assign labels = "Overview|Cores & power|Peak FLOPS|On-chip memory|Residency|Memory|Links|Silicon" | split: "|" %}
+  {% assign titles = "Architecture,CC,SMs,GB,GB/s|CUDA cores,Cores/SM,Tensor gen.,Tensor cores,Power W|FP32,FP64,FP16 Tensor|L1 + shared KiB,Max shared KiB,Registers,TMEM KiB,L2 MiB|Warps,Threads,Blocks|Type,Capacity GB,Bus bits,GB/s|Link,Bidirectional NVLink GB/s|Chip,Process,Transistors (B),Area mm²" | split: "|" %}
+  {% assign tips = "One configuration per row. Select the model for a source. Bandwidth is peak device memory bandwidth per GPU.|Whole GPU except for cores per SM.|TFLOP/s. Conventional FP32 and FP64, dense Tensor FP16. RTX FP64 is estimated as FP32/64. See accumulator notes below.|L2 is per GPU. Other columns are per SM. 65,536 registers of 32 bits equal 256 KiB.|Hardware limits per SM. Registers, shared memory and block geometry can limit actual residency.|Memory per GPU. See notes for other capacities.|Total NVLink bandwidth in both directions per GPU. PCIe is excluded.|Published chip figures. A dual-die transistor count and a single die area describe different scopes." | split: "|" %}
+{% endif %}
+<div class="pr-specs" markdown="0">
+  <figure class="pr-fig pr-compare" hidden aria-labelledby="compare-title">
+    <figcaption id="compare-title">{% if zh %}选两块 GPU，看哪些资源变了{% else %}Compare the resources on two GPUs{% endif %}</figcaption>
+    <div class="pr-pickers">
+      {% for id in (1..2) %}
+      <label><b>{{ id }}</b><select aria-label="{% if zh %}选择 GPU{% else %}Select GPU{% endif %} {{ id }}">
+        {% for gpu in cards %}<option value="{{ forloop.index0 }}"{% if id == 1 and gpu.model contains "H100" %} selected{% elsif id == 2 and gpu.model contains "H200" %} selected{% endif %}>{{ gpu.model }}</option>{% endfor %}
+      </select></label>
+      {% endfor %}
+    </div>
+    <div role="status" aria-atomic="true">
+    {% assign fields = "gb gb_s sm fp32" | split: " " %}
+    {% if zh %}{% assign captions = "显存容量 · GB|显存带宽 · GB/s|SM 数量|FP32 · TFLOP/s" | split: "|" %}
+    {% else %}{% assign captions = "Capacity · GB|Memory bandwidth · GB/s|SM count|FP32 · TFLOP/s" | split: "|" %}{% endif %}
+    {% for key in fields %}
+      <div class="pr-match" data-key="{{ key }}">
+        <b>{{ captions[forloop.index0] }}</b><strong></strong>
+        {% for id in (1..2) %}<div class="pr-value"><span>{{ id }}</span><span class="pr-track" aria-hidden="true"><i></i></span><b></b></div>{% endfor %}
+      </div>
+    {% endfor %}
+    </div>
+    <p>{% if zh %}每项单独从零起算。倍数 = ② ÷ ①，只比较同一项。{% else %}Each pair starts at zero on its own scale. Ratios show ② divided by ①.{% endif %}</p>
+  </figure>
+  <div data-switch class="pr-switch">
+    <div class="pr-buttons" hidden>
+      {% for label in labels %}<button type="button" aria-pressed="{{ forloop.first }}" aria-controls="spec-{{ forloop.index }}">{{ label }}</button>{% endfor %}
+    </div>
+    {% for label in labels %}
+    {% assign idx = forloop.index0 %}{% assign cols = keys[idx] | split: " " %}{% assign headers = titles[idx] | split: "," %}
+    <div id="spec-{{ forloop.index }}" class="pr-sheet">
+      <p><b>{{ label }}</b> · {{ tips[idx] }}</p>
+      <table aria-label="{{ label }}">
+        <thead><tr><th>GPU</th>{% for name in headers %}<th>{{ name }}</th>{% endfor %}</tr></thead>
+        <tbody>
+          {% for gpu in cards %}
+          <tr><th scope="row"><a href="{{ gpu.source | escape }}">{{ gpu.model }}</a></th>
+          {% for field in cols %}<td data-field="{{ field }}">{{ gpu[field] }}</td>{% endfor %}</tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endfor %}
   </div>
-</details>
+  <p>{% if zh %}“—”表示不适用或缺少可靠数字。{% else %}A dash indicates an unavailable or inapplicable value.{% endif %} <a href="{{ '/assets/code/profiling/gpu-specs.csv' | relative_url }}" download>{% if zh %}下载 11 款 GPU 的完整参数与来源（CSV）{% else %}Download all specifications and sources for 11 GPUs (CSV){% endif %}</a></p>
+</div>

@@ -1,0 +1,5 @@
+Kernel Name,dram__cycles_active.avg,lts__cycles_active.avg,sm__cycles_elapsed.avg,sm__pipe_alu_cycles_active.avg,sm__pipe_fma_cycles_active.avg,sm__pipe_tensor_op_hmma_cycles_active.avg
+"void chase<1>(const Node *, Heads, Result *)",0,7798.28,2325413.72,40.22,256,0
+"void chase<2>(const Node *, Heads, Result *)",0,7695.83,1228556.81,32.23,264.03,0
+"void chase<4>(const Node *, Heads, Result *)",0,7525.19,641211.31,32.27,264.06,0
+"void chase<8>(const Node *, Heads, Result *)",0,7411.14,352388.86,40.33,256.12,0

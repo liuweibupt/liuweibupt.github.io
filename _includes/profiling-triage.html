@@ -1,0 +1,13 @@
+{% assign zh = false %}{% if page.lang == "zh-CN" %}{% assign zh = true %}{% endif %}
+<figure class="pr-fig pr-triage" aria-labelledby="triage-title" markdown="0">
+  <figcaption id="triage-title">{% if zh %}从吞吐报告选一次对照实验{% else %}Choose a controlled test from the throughput report{% endif %}</figcaption>
+  <p>{% if zh %}每行是一条排查路径。多个单元可能同时繁忙。{% else %}Follow one row at a time. Several units may be busy at once.{% endif %}</p>
+  {% if zh %}
+    {% assign rows = "SM 吞吐高|哪条算术管线最忙？|减少同一管线的冗余指令;内存吞吐高|L1、L2 还是 DRAM？|固定输出，减少该层传输量;两者都低|调度器常无指令可发？|增加独立请求或并行工作量;计算和访存都高|两者谁在关键路径上？|分别减少计算量和搬运量" | split: ";" %}
+  {% else %}
+    {% assign rows = "High SM throughput|Which pipe is busy?|Remove redundant work on that pipe;High memory throughput|L1, L2 or DRAM?|Reduce bytes at that level for the same output;Both low|Often no eligible warp?|Add independent requests or more parallel work;Both high|Which limits the critical path?|Reduce compute and traffic in separate runs" | split: ";" %}
+  {% endif %}
+  {% for line in rows %}{% assign col = line | split: "|" %}
+    <div class="pr-route"><b>{{ col[0] }}</b><span>{{ col[1] }}</span><span>{{ col[2] }}</span></div>
+  {% endfor %}
+</figure>
