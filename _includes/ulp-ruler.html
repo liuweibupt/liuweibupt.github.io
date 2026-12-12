@@ -1,0 +1,29 @@
+{% assign ruler_zh = false %}
+{% if page.lang == "zh-CN" %}{% assign ruler_zh = true %}{% endif %}
+<figure class="ulp-ruler" aria-labelledby="ulp-title" markdown="0">
+  <figcaption id="ulp-title">{% if ruler_zh %}参考值为 1.0 时，相邻的浮点数离它有多远？{% else %}How far is each neighbor from the exact reference 1.0?{% endif %}</figcaption>
+  <p>{% if ruler_zh %}圆点标出三个相邻的 binary32 数。OpenCL 在 1.0 处取较小的间距，每格为 2<sup>−24</sup>。{% else %}Dots mark three consecutive binary32 values. At 1.0, OpenCL uses the smaller gap. Each division is 2<sup>−24</sup>.{% endif %}</p>
+  <fieldset>
+    <legend>{% if ruler_zh %}选择要检验的输出{% else %}Choose a result to test{% endif %}</legend>
+    <div class="ulp-options">
+      <input type="radio" name="ulp-output" id="ulp-prev" aria-controls="ulp-result">
+      <label for="ulp-prev">{% if ruler_zh %}前一个数{% else %}Next down{% endif %}</label>
+      <input type="radio" name="ulp-output" id="ulp-one" aria-controls="ulp-result">
+      <label for="ulp-one">1.0</label>
+      <input type="radio" name="ulp-output" id="ulp-next" aria-controls="ulp-result" checked>
+      <label for="ulp-next">{% if ruler_zh %}后一个数{% else %}Next up{% endif %}</label>
+      <div class="ulp-axis" role="img" aria-label="{% if ruler_zh %}从 1.0 向下到前一个数相距 1 ULP，向上到后一个数相距 2 ULP。{% else %}From 1.0 the next number down is 1 ULP away and the next number up is 2 ULP away.{% endif %}">
+        <b class="ulp-prev">1 − 2<sup>−24</sup></b>
+        <b class="ulp-one">1.0</b>
+        <b class="ulp-next">1 + 2<sup>−23</sup></b>
+        <span class="ulp-prev">1 ULP</span>
+        <span class="ulp-next">2 ULP</span>
+      </div>
+      <div id="ulp-result" role="status" aria-atomic="true" aria-label="{% if ruler_zh %}输出位模式和绝对 ULP 误差{% else %}Result bits and absolute ULP error{% endif %}">
+        <div class="ulp-prev"><code>0x3f7fffff</code><span>2<sup>−24</sup> ÷ 2<sup>−24</sup> = <strong>1 ULP</strong></span></div>
+        <div class="ulp-one"><code>0x3f800000</code><span>0 ÷ 2<sup>−24</sup> = <strong>0 ULP</strong></span></div>
+        <div class="ulp-next"><code>0x3f800001</code><span>2<sup>−23</sup> ÷ 2<sup>−24</sup> = <strong>2 ULP</strong></span></div>
+      </div>
+    </div>
+  </fieldset>
+</figure>

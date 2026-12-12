@@ -1,0 +1,18 @@
+{% assign zh = false %}
+{% if page.lang == "zh-CN" %}{% assign zh = true %}{% endif %}
+<figure class="ulp-log" aria-labelledby="log-title" markdown="0">
+  <figcaption id="log-title">{% if zh %}快速模式下，FP32 log 的绝对误差有多大？{% else %}How large is the absolute error in fast FP32 log?{% endif %}</figcaption>
+  <p>{% if zh %}两套 API 在下列两点的读数相同。横轴从 0 到 5 × 10⁻⁷。{% else %}Both APIs gave the same errors at the two points shown. The scale runs from 0 to 5 × 10⁻⁷.{% endif %}</p>
+  {% assign values = "0.437,1.463,3.589,4.768" | split: "," %}
+  {% if zh %}
+    {% assign labels = "最大 ULP 误差处|4,096 个样本的最大绝对误差|CUDA 文档 · __logf|OpenCL C 3.0 · 允许上限" | split: "|" %}
+  {% else %}
+    {% assign labels = "At the largest ULP error|Largest absolute error in 4,096 samples|CUDA documentation · __logf|OpenCL C 3.0 limit" | split: "|" %}
+  {% endif %}
+  {% for value in values %}
+    <div class="log-row{% if forloop.index > 2 %} log-rule{% endif %}">
+      <span>{{ labels[forloop.index0] }}</span><b>{{ value }} × 10⁻⁷</b>
+      <div aria-hidden="true"><i style="width:{{ value | times: 20.0 }}%"></i></div>
+    </div>
+  {% endfor %}
+</figure>

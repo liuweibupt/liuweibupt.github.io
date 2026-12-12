@@ -1,0 +1,29 @@
+{% assign zh = false %}
+{% if page.lang == "zh-CN" %}{% assign zh = true %}{% endif %}
+<figure class="ulp-replay" aria-labelledby="replay-title" markdown="0">
+  <figcaption id="replay-title">{% if zh %}固定历史输出，只换参考计算的输入{% else %}Keep the reported output fixed. Change the input to MPFR.{% endif %}</figcaption>
+  <p>{% if zh %}报告中的设备输出{% else %}Reported output{% endif %} <code>0x1.7dc5344149047p-2</code></p>
+  <div class="replay-paths">
+    {% for path in (1..2) %}
+    <div>
+      {% if path == 1 %}
+      <b>{% if zh %}按十进制原文计算{% else %}Use the decimal text{% endif %}</b>
+      <code>0.8783900046</code>
+      {% else %}
+      <b>{% if zh %}按设备的 binary64 计算{% else %}Use the device’s binary64 input{% endif %}</b>
+      <code>0x1.c1bc55adc7d41p-1</code>
+      {% endif %}
+      <span>MPFR · sinpi</span>
+      <small>{% if zh %}参考值舍入到 binary64{% else %}Reference rounded to binary64{% endif %}</small>
+      <code>0x1.7dc53441490<mark>{% if path == 1 %}45{% else %}42{% endif %}</mark>p-2</code>
+      <span>{% if zh %}对照未舍入的真值{% else %}Compare with the unrounded value{% endif %}</span>
+      {% if path == 1 %}
+      <strong>2.087 ULP &lt; 4 · {% if zh %}通过{% else %}Pass{% endif %}</strong>
+      {% else %}
+      <strong>4.800 ULP &gt; 4 · {% if zh %}超限{% else %}Fail{% endif %}</strong>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  <p>{% if zh %}两条路径都用 2⁻⁵⁴ 作一个输出 ULP。要重放设备运算，应选 binary64 输入。{% else %}One output ULP is 2⁻⁵⁴ in both paths. The binary64 input reproduces the device calculation.{% endif %}</p>
+</figure>
