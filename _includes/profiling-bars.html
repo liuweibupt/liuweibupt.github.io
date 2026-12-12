@@ -1,0 +1,24 @@
+{% assign zh = false %}
+{% if page.lang == "zh-CN" %}{% assign zh = true %}{% endif %}
+{% assign chains = "1,2,4,8" | split: "," %}
+<figure class="pr-figure" aria-labelledby="cost-title" markdown="0">
+  <figcaption id="cost-title">{% if zh %}GPU 每次加载的平均成本，越低越快{% else %}GPU cycles per load · lower is faster{% endif %}</figcaption>
+  <p>{% if zh %}每轮读 4,096 次，取 31 轮的中位数。两组横轴均为 0–300 周期。{% else %}Median of 31 runs with 4,096 loads each. Both scales run from 0 to 300 cycles.{% endif %}</p>
+  <div class="pr-pair pr-bars">
+    {% assign sizes = "256,32" | split: "," %}
+    {% for size in sizes %}
+    {% if forloop.first %}{% assign costs = "272.34,148.52,77.56,42.51" | split: "," %}
+    {% else %}{% assign costs = "39.75,21.26,12.76,10.13" | split: "," %}{% endif %}
+    <div>
+      <b>{{ size }} KiB</b>
+      {% for cost in costs %}
+      <div class="pr-row">
+        <span>{{ chains[forloop.index0] }} {% if zh %}链{% elsif forloop.first %}chain{% else %}chains{% endif %}</span>
+        <span class="pr-track" aria-hidden="true"><i style="width: {{ cost | divided_by: 3.0 | round: 3 }}%"></i></span>
+        <strong>{{ cost }}</strong>
+      </div>
+      {% endfor %}
+    </div>
+    {% endfor %}
+  </div>
+</figure>

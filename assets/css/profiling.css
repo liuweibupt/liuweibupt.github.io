@@ -1,0 +1,186 @@
+figure.pr-figure, figure.profiling-overlap {
+  display: block;
+  margin: 1.5rem 0;
+  padding: 1rem 0;
+  border-block: 1px solid #aabfce;
+  font-size: 1rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  color: var(--ink);
+  break-inside: avoid;
+}
+.pr-figure figcaption, .profiling-overlap figcaption { font-size: 1.17rem; font-weight: 700; margin: 0; }
+.pr-figure p, .profiling-overlap p { margin: .45rem 0 1rem; color: #425969; }
+.profiling-overlap fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.profiling-overlap legend { padding: 0; margin-bottom: .5rem; font-weight: 600; }
+.overlap-controls {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .6rem;
+}
+.overlap-controls input[type=radio] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
+.overlap-controls label {
+  display: grid;
+  place-items: center;
+  margin: 0;
+  min-height: 2.8rem;
+  font-weight: 600;
+  color: #205782;
+  border: 1px solid #93aebf;
+  border-radius: .3rem;
+}
+.overlap-controls label:hover { background: #eef5fa; }
+.overlap-controls input:checked + label {
+  background: #205782;
+  border-color: #205782;
+  color: white;
+  text-decoration: underline;
+  text-underline-offset: .22rem;
+}
+.overlap-controls input:focus-visible + label { outline: 3px solid #aa4d0c; outline-offset: 2px; }
+
+/* All lengths refer to the same 100-unit time window. */
+.overlap-plot {
+  --start: 50%;
+  position: relative;
+  grid-column: 1 / -1;
+  margin: 2.35rem 1rem .65rem;
+  padding-block: .6rem;
+  background: #f3f7fa;
+  border-top: 1px solid #93aebf;
+}
+#prefetch-25:checked ~ .overlap-plot { --start: 25%; }
+#prefetch-0:checked ~ .overlap-plot { --start: 0%; }
+.overlap-plot span {
+  position: absolute;
+  inset-block: -2rem 0;
+  width: 0;
+  display: flex;
+  justify-content: center;
+  white-space: nowrap;
+  color: #425969;
+}
+.overlap-plot span::after {
+  content: "";
+  position: absolute;
+  inset: 1.65rem auto 0 0;
+  border-left: 1px solid #bfd1dc;
+}
+.overlap-plot b {
+  position: relative;
+  display: block;
+  width: 50%;
+  text-align: center;
+  padding-block: .4rem;
+  color: white;
+  background: #205782;
+  transition: none;
+}
+.overlap-plot b + b { margin: .65rem 0 0 var(--start); background: #116b60; }
+.overlap-plot::after {
+  content: "";
+  position: absolute;
+  inset-block: -.35rem 0;
+  left: calc(var(--start) + 50%);
+  border-left: 2px solid #945014;
+}
+#overlap-result { grid-column: 1 / -1; }
+#overlap-result > div {
+  display: none;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: .25rem 1.5rem;
+  text-align: center;
+}
+#overlap-result span:last-child b { color: #945014; white-space: nowrap; }
+#prefetch-50:checked ~ #overlap-result .start-50,
+#prefetch-25:checked ~ #overlap-result .start-25,
+#prefetch-0:checked ~ #overlap-result .start-0 { display: flex; }
+@media print {
+  .profiling-overlap { print-color-adjust: exact; }
+}
+
+/* Address dependencies and measured cost. */
+.pr-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.5rem;
+  margin: 1rem 0 .45rem;
+  text-align: center;
+}
+.pr-figure p:last-child { margin-bottom: 0; }
+.pr-pair svg { display: block; width: 100%; max-width: 19rem; margin: .35rem auto 0; }
+.pr-pair circle { fill: #ecf3f8; stroke: #7393ab; stroke-width: 1.5; }
+.pr-pair text { fill: #18344d; text-anchor: middle; font: 650 18px system-ui, sans-serif; }
+.pr-pair .pr-head { fill: #116b60; stroke: #116b60; }
+.pr-pair .pr-head + text { fill: white; }
+.pr-row {
+  display: grid;
+  grid-template-columns: 4.2em 1fr 3.7em;
+  text-align: right;
+  align-items: center;
+  column-gap: .55rem;
+  margin-top: .55rem;
+}
+.pr-bars { gap: 2rem; margin-top: 0; }
+.pr-bars > div:first-child { color: #205782; }
+.pr-bars > div:last-child { color: #116b60; }
+.pr-bars:lang(zh) .pr-row { grid-template-columns: 2.5em 1fr 3.7em; }
+.pr-track { background: #edf2f6; }
+.pr-track i { display: block; height: .85rem; background: currentColor; }
+
+/* A branch for each observation and a controlled change to test it. */
+.pr-flow { text-align: center; }
+.pr-flow ul {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  list-style: none;
+  margin: 0 0 1rem;
+  padding: 0;
+  gap: .8rem;
+}
+.pr-flow li { display: grid; margin: 0; }
+.pr-flow li::before, .pr-flow li span::after {
+  display: block;
+  width: 12px;
+  height: 23px;
+  background: #54738c;
+  clip-path: polygon(41% 0,59% 0,59% 70%,100% 70%,50% 100%,0 70%,41% 70%);
+  content: "";
+  margin: .45rem auto;
+}
+.pr-flow li a, .pr-flow li b { padding: .5rem; align-content: center; font-weight: 650; }
+.pr-flow li a { background: #e8f2f9; }
+.pr-flow li span { font-size: .95rem; color: #445e72; margin-top: .55rem; }
+.pr-flow li b { color: #0f6055; background: #e4f3ef; }
+.gpu-article table { font-variant-numeric: tabular-nums; }
+.gpu-article .fence-table { overflow-x: auto; }
+@media (max-width: 715px) {
+  .pr-pair, .pr-flow ul { grid-template-columns: 1fr; gap: 1rem; }
+  .pr-flow ul { grid-gap: .35rem; }
+  .pr-flow li { grid-template-columns: 1fr 1fr; column-gap: .5rem; align-items: center; }
+  .pr-flow li a { grid-row: 1 / 3; align-self: stretch; }
+  .pr-flow li::before { display: none; }
+  .pr-flow li span::after { height: 1.1rem; }
+}
+
+.pr-specs { margin-block: 1rem; font-size: 1rem; }
+.pr-specs summary { color: var(--link); font-weight: 650; cursor: pointer; }
+.pr-specs p { margin: .6rem 0 0; }
+.pr-specs :is(td, th):not(:first-child) { text-align: right; }
+/* Keep short numeric entries beside their labels when stacked. */
+@media (max-width: 640px) {
+  .gpu-article .fence-table .stacked td {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: .65rem;
+    text-align: right;
+  }
+  .gpu-article .stacked .column-label { text-align: left; max-width: 56%; }
+}

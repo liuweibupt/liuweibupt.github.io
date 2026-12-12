@@ -1,0 +1,40 @@
+{% assign zh = false %}
+{% if page.lang == "zh-CN" %}{% assign zh = true %}{% endif %}
+<figure class="pr-figure" aria-labelledby="chain-title" markdown="0">
+  <figcaption id="chain-title">{% if zh %}同样读八个节点，下一步能从哪里开始？{% else %}Eight reads. Which addresses are ready now?{% endif %}</figcaption>
+  <div class="pr-pair">
+    <div>
+      <b>{% if zh %}一条链 · 只知道 A{% else %}One chain · only A is known{% endif %}</b>
+      <svg viewBox="0 0 288 126" role="img" aria-label="{% if zh %}从 A 依次追到 H，每一步都依赖上一步{% else %}Follow A through H in order. Each read depends on the previous one.{% endif %}">
+        <defs>
+          <marker id="chain-tip" orient="auto" markerWidth="8" markerHeight="8" refX="5" refY="3"><path d="M0 0L6 3L0 6Z" fill="#486880"/></marker>
+          <path id="chain-link" d="M0 0h26" fill="none" stroke="#486880" stroke-width="1.8" marker-end="url(#chain-tip)"/>
+        </defs>
+        {% assign letters = "A,B,C,D,H,G,F,E" | split: "," %}
+        {% for letter in letters %}
+        {% assign dx = forloop.index0 | modulo: 4 | times: 72 | plus: 36 %}
+        <g transform="translate({{ dx }} {% if forloop.index0 < 4 %}27{% else %}99{% endif %})">
+          <circle r="20"{% if forloop.first %} class="pr-head"{% endif %}/><text y="6">{{ letter }}</text>
+          {% if forloop.index0 < 3 %}<use href="#chain-link" x="22"/>
+          {% elsif forloop.index0 == 3 %}<use href="#chain-link" transform="rotate(90)" x="22"/>
+          {% elsif forloop.index0 > 4 %}<use href="#chain-link" transform="rotate(180)" x="22"/>{% endif %}
+        </g>
+        {% endfor %}
+      </svg>
+    </div>
+    <div>
+      <b>{% if zh %}四条链 · 已知 A、C、E、G{% else %}Four chains · A, C, E and G are known{% endif %}</b>
+      <svg viewBox="0 0 288 126" role="img" aria-label="{% if zh %}A 到 B、C 到 D、E 到 F、G 到 H，四组可以独立推进{% else %}A to B, C to D, E to F and G to H can progress independently.{% endif %}">
+        {% assign letters = "A,B,C,D,E,F,G,H" | split: "," %}
+        {% for letter in letters %}
+        {% assign row = forloop.index0 | modulo: 2 %}
+        <g transform="translate({{ forloop.index0 | divided_by: 2 | times: 72 | plus: 36 }} {{ row | times: 72 | plus: 27 }})">
+          <circle r="20"{% if row == 0 %} class="pr-head"{% endif %}/><text y="6">{{ letter }}</text>
+          {% if row == 0 %}<use href="#chain-link" transform="rotate(90)" x="22"/>{% endif %}
+        </g>
+        {% endfor %}
+      </svg>
+    </div>
+  </div>
+  <p>{% if zh %}深色圆点是已知起点。箭头表示必须先读出前一个节点，才知道下一个地址。图中省略每段终点之后的连接。{% else %}Filled circles mark known starting addresses. An arrow means the first read supplies the address of the next. Links beyond the end of each segment are omitted.{% endif %}</p>
+</figure>

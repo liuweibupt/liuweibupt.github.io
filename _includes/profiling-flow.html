@@ -1,0 +1,17 @@
+{% assign zh = false %}
+{% if page.lang == "zh-CN" %}{% assign zh = true %}{% endif %}
+<figure class="pr-figure pr-flow" aria-labelledby="pr-question" markdown="0">
+  <figcaption id="pr-question">{% if zh %}时间线上，哪一步让下一步晚开始了？{% else %}Which operation delayed the next step on the timeline?{% endif %}</figcaption>
+  <ul>
+    <li><a href="#chains">{% if zh %}等上一次读取的结果{% else %}Waiting for a prior read{% endif %}</a>
+      <span>{% if zh %}固定总读取次数{% else %}Fix the load count{% endif %}</span>
+      <b>{% if zh %}增加独立地址链{% else %}Add independent chains{% endif %}</b></li>
+    <li><a href="#bandwidth">{% if zh %}持续搬运大量数据{% else %}Streaming many bytes{% endif %}</a>
+      <span>{% if zh %}固定计算量和输出{% else %}Fix arithmetic and output{% endif %}</span>
+      <b>{% if zh %}减少实际传输字节{% else %}Transfer fewer bytes{% endif %}</b></li>
+    <li><a href="#pipeline">{% if zh %}下一块数据到得太晚{% else %}The next tile arrives late{% endif %}</a>
+      <span>{% if zh %}固定分块和数据量{% else %}Fix tile size and bytes{% endif %}</span>
+      <b>{% if zh %}提前预取下一块{% else %}Prefetch the tile earlier{% endif %}</b></li>
+  </ul>
+  <p>{% if zh %}每次只改一个条件，核对输出，再关掉 profiler 复测整步耗时。{% else %}Change one thing, verify the output, then time the whole step with the profiler off.{% endif %}</p>
+</figure>

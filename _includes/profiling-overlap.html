@@ -1,0 +1,31 @@
+{% assign overlap_zh = false %}
+{% if page.lang == "zh-CN" %}{% assign overlap_zh = true %}{% endif %}
+{% assign overlap_starts = "50,25,0" | split: "," %}
+<figure class="profiling-overlap" aria-labelledby="overlap-title" markdown="0">
+  <figcaption id="overlap-title">{% if overlap_zh %}最早何时能开始计算 B？{% else %}How soon can we start computing B?{% endif %}</figcaption>
+  <p>{% if overlap_zh %}双缓冲示意图。计算 A 从时刻 0 开始，预取 B 使用另一块缓冲区。两步各需 50 个时间单位。{% else %}Double-buffering model. Computation on A starts at time 0. We prefetch B into a second buffer. Each step takes 50 time units.{% endif %}</p>
+  <fieldset>
+    <legend>{% if overlap_zh %}选择开始预取 B 的时刻{% else %}Choose when to start prefetching B{% endif %}</legend>
+    <div class="overlap-controls">
+      {% for start in overlap_starts %}
+      <input type="radio" id="prefetch-{{ start }}" name="prefetch" value="{{ start }}" aria-controls="overlap-result"{% if forloop.first %} checked{% endif %}>
+      <label for="prefetch-{{ start }}">t = {{ start }}</label>
+      {% endfor %}
+      <div class="overlap-plot" aria-hidden="true">
+        {% for i in (0..4) %}
+        <span style="left: {{ i | times: 25 }}%">{{ i | times: 25 }}</span>
+        {% endfor %}
+        <b>{% if overlap_zh %}计算 A{% else %}Compute A{% endif %}</b>
+        <b>{% if overlap_zh %}预取 B{% else %}Prefetch B{% endif %}</b>
+      </div>
+      <div id="overlap-result" role="status" aria-atomic="true">
+        {% for start in overlap_starts %}
+        <div class="start-{{ start }}">
+          <span>{% if overlap_zh %}重叠时长{% else %}Time in parallel{% endif %} <b>{{ 50 | minus: start }}</b></span>
+          <span>{% if overlap_zh %}最早在 <b>t = {{ start | plus: 50 }}</b> 开始计算 B{% else %}Computation on B can start at <b>t = {{ start | plus: 50 }}</b>{% endif %}</span>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+  </fieldset>
+</figure>

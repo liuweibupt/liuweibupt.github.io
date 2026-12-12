@@ -1,0 +1,26 @@
+{% assign zh = false %}
+{% if page.lang == "zh-CN" %}{% assign zh = true %}{% endif %}
+<details class="pr-specs" markdown="0">
+  <summary>{% if zh %}查规格 · 7 款 GPU 的计算能力、显存和带宽{% else %}Reference · compute capability, memory and bandwidth for seven GPUs{% endif %}</summary>
+  <p>{% if zh %}数据来自 NVIDIA 的<a href="https://developer.nvidia.com/cuda/gpus">计算能力列表</a>和各型号链接的规格表，按单 GPU 计算。{% else %}Per GPU, from NVIDIA’s <a href="https://developer.nvidia.com/cuda/gpus">compute capability list</a> and the specifications linked in each row.{% endif %}</p>
+  <div class="fence-table">
+  <table>
+    <thead><tr>
+      <th>GPU</th>
+      <th>{% if zh %}计算能力{% else %}Compute capability{% endif %}</th>
+      <th>{% if zh %}显存 (GB){% else %}Memory (GB){% endif %}</th>
+      <th>{% if zh %}标称带宽上限 (GB/s){% else %}Peak bandwidth (GB/s){% endif %}</th>
+    </tr></thead>
+    <tbody>
+      {% assign hgx = "https://docs.nvidia.com/reference-architectures/hgx-ai-factory/components" %}
+      <tr><td><a href="https://images.nvidia.com/aem-dam/Solutions/Data-Center/l4/nvidia-ada-gpu-architecture-whitepaper-V2.02.pdf#page=13">GeForce RTX 4090</a></td><td>8.9</td><td>24</td><td>1,008</td></tr>
+      <tr><td><a href="https://www.nvidia.com/en-us/data-center/h100/">H100 SXM</a></td><td>9.0</td><td>80</td><td>3,350</td></tr>
+      <tr><td><a href="{{ hgx }}">H200 SXM</a></td><td>9.0</td><td>141</td><td>4,800</td></tr>
+      <tr><td><a href="{{ hgx }}">B200 SXM</a></td><td>10.0</td><td>180</td><td>8,000</td></tr>
+      <tr><td><a href="{{ hgx }}">B300 SXM</a></td><td>10.3</td><td>288</td><td>8,000</td></tr>
+      <tr><td><a href="https://www.nvidia.com/en-us/products/workstations/professional-desktop-gpus/rtx-pro-5000/">RTX PRO 5000 Blackwell</a></td><td>12.0</td><td>48 / 72</td><td>1,344</td></tr>
+      <tr><td><a href="https://www.nvidia.com/en-us/products/workstations/professional-desktop-gpus/rtx-pro-6000/">RTX PRO 6000 Blackwell Workstation Edition</a></td><td>12.0</td><td>96</td><td>1,792</td></tr>
+    </tbody>
+  </table>
+  </div>
+</details>
