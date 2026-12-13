@@ -138,7 +138,7 @@ social:
 analytics:
   provider               : "cloudflare-blog" # Set to false to disable analytics.
   # Public token from data-cf-beacon. Leave empty to skip the script.
-  cloudflare_blog_token  : ""
+  cloudflare_blog_token  : "f9eaa9b05c364b67b55d20ac8089f129"
   google:
     tracking_id          :
 
