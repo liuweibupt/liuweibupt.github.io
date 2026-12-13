@@ -5,6 +5,13 @@
 
 Academic Pages is a Github Pages template for academic websites.
 
+## Private blog analytics
+
+In [Cloudflare Web Analytics](https://dash.cloudflare.com/?to=/:account/web-analytics), add `liuweibupt.github.io` using the [manual setup for sites outside the Cloudflare proxy](https://developers.cloudflare.com/web-analytics/get-started/). Copy the public `token` value from the `data-cf-beacon` snippet into `analytics.cloudflare_blog_token` in `_config.yml`. Keep account credentials and API tokens out of this public repository.
+
+The `cloudflare-blog` provider runs only on production pages of type `blog` or `blog-translation`. Leave the token empty to disable it, or set `analytics: false` in one article’s front matter to exclude it. Local development and the blog index are excluded.
+
+After deployment, use the dashboard’s [filters](https://developers.cloudflare.com/web-analytics/configuration-options/filters/) to select a time range and an article path such as `/blog/profiling/zh/`. Check page views over time and the [Referer dimension](https://developers.cloudflare.com/web-analytics/data-metrics/dimensions/) for referring sites. Each language has its own path. Counts begin when the beacon is enabled.
 
 # Getting Started
 
