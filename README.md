@@ -5,13 +5,15 @@
 
 Academic Pages is a Github Pages template for academic websites.
 
-## Private blog analytics
+## Private site analytics
 
-In [Cloudflare Web Analytics](https://dash.cloudflare.com/?to=/:account/web-analytics), add `liuweibupt.github.io` using the [manual setup for sites outside the Cloudflare proxy](https://developers.cloudflare.com/web-analytics/get-started/). Copy the public `token` value from the `data-cf-beacon` snippet into `analytics.cloudflare_blog_token` in `_config.yml`. Keep account credentials and API tokens out of this public repository.
+The site uses [Cloudflare Web Analytics](https://dash.cloudflare.com/?to=/:account/web-analytics) for `liuweibupt.github.io`. The `analytics.cloudflare_token` setting in `_config.yml` holds the public token from the [manual setup snippet](https://developers.cloudflare.com/web-analytics/get-started/). Keep account credentials and API tokens out of this public repository.
 
-The `cloudflare-blog` provider runs only on production pages of type `blog` or `blog-translation`. Leave the token empty to disable it, or set `analytics: false` in one article’s front matter to exclude it. Local development and the blog index are excluded.
+Production pages use the shared Jekyll layout, including the home page, archives, articles and publications. The four standalone TensorForge views load a module generated from the same settings on the live domain. Redirects count only at the destination. Development builds and local TensorForge previews skip reporting.
 
-After deployment, use the dashboard’s [filters](https://developers.cloudflare.com/web-analytics/configuration-options/filters/) to select a time range and an article path such as `/blog/profiling/zh/`. Check page views over time and the [Referer dimension](https://developers.cloudflare.com/web-analytics/data-metrics/dimensions/) for referring sites. Each language has its own path. Counts begin when the beacon is enabled.
+Set `analytics.provider` to `false` or leave the token empty to disable collection. Set `analytics: false` in a Jekyll page’s front matter to exclude just that page.
+
+Use the dashboard’s [filters](https://developers.cloudflare.com/web-analytics/configuration-options/filters/) to select a time range. Leave the path unfiltered for site totals, or select a path such as `/` or `/blog/profiling/zh/`. Check the [Referer dimension](https://developers.cloudflare.com/web-analytics/data-metrics/dimensions/) for referring sites. Counts begin when the beacon is enabled on each page.
 
 # Getting Started
 

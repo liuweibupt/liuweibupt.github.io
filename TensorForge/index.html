@@ -71,5 +71,8 @@
     </main>
     <script src="static-api.js"></script>
     <script src="app.js"></script>
+    <script type="module">
+      if (location.origin === 'https://liuweibupt.github.io') import('./analytics.js');
+    </script>
   </body>
 </html>

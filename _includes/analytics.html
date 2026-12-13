@@ -1,10 +1,8 @@
 {% if site.analytics.provider and page.analytics != false %}
 
 {% case site.analytics.provider %}
-{% when "cloudflare-blog" %}
-  {% if page.type == "blog" or page.type == "blog-translation" %}
-    {% include analytics-providers/cloudflare-blog.html %}
-  {% endif %}
+{% when "cloudflare" %}
+  {% include analytics-providers/cloudflare.html %}
 {% when "google" %}
   {% include /analytics-providers/google.html %}
 {% when "google-universal" %}
