@@ -10,13 +10,10 @@ redirect_from:
 
 # About Me
 
-I am a Ph.D. candidate in [DSPLab](https://dsp.ime.tsinghua.edu.cn/) at Tsinghua University's School of Integrated Circuits, advised by [Hu He](https://www.sic.tsinghua.edu.cn/info/1010/1734.htm).
-
-My research spans **computer architecture for AI** and **AI for integrated circuit design** (AI4IC).
+I am a Ph.D. student in [DSPLab](https://dsp.ime.tsinghua.edu.cn/) at Tsinghua University's School of Integrated Circuits, advised by [Hu He](https://www.sic.tsinghua.edu.cn/info/1010/1734.htm). I earned my bachelor's degree in Artificial Intelligence from Beijing University of Posts and Telecommunications (BUPT). My research spans **computer architecture for AI** and **AI for integrated circuit design** (AI4IC).
 
 - **GPU microarchitecture for AI workloads**, including Tensor Cores with tensor memory (TMEM), special-function units (SFUs), integer and floating-point execution units, and the Tensor Memory Accelerator (TMA).
-- **Simulation of AI systems**, from reverse-engineering and modeling GPU microarchitectures to developing performance simulators for individual GPUs and inference frameworks.
-- **Design-space exploration** for emerging AI workloads and advanced packaging.
+- **System simulation**, from reverse-engineering and modeling GPU microarchitectures to developing performance simulators for GPUs and AI inference frameworks. I use these simulators for **design-space exploration (DSE)**, evaluating GPU architectures and advanced packaging options for emerging AI workloads.
 - **AI4IC** and, more broadly, the **capabilities and limitations of AI models**.
 
 I am a core contributor to [Ventus](https://github.com/THU-DSP-LAB/ventus-gpgpu), an open-source RISC-V GPGPU. I lead AI hardware development for Ventus, including the [design of Tensor Cores](/blog/ventus-tensor-core/) and supporting execution units such as [SFUs](/blog/mpsfu/) and TMA. I study how to balance compute and memory resources for AI workloads within area and power budgets.
@@ -63,5 +60,5 @@ I am a core contributor to [Ventus](https://github.com/THU-DSP-LAB/ventus-gpgpu)
 
 ## Education
 
-- **Sep 2024–Present** · Tsinghua University, School of Integrated Circuits. Ph.D. candidate in Electronic Information.
+- **Sep 2024–Present** · Tsinghua University, School of Integrated Circuits. Ph.D. student in Electronic Information.
 - **Sep 2020–Jul 2024** · Beijing University of Posts and Telecommunications, School of Artificial Intelligence. Bachelor's degree in Artificial Intelligence.
