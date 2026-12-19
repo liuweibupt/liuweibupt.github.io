@@ -15,7 +15,7 @@ I am a Ph.D. candidate in [DSPLab](https://dsp.ime.tsinghua.edu.cn/) at Tsinghua
 My research spans **computer architecture for AI** and **AI for integrated circuit design** (AI4IC).
 
 - **GPU microarchitecture for AI workloads**, including Tensor Cores with tensor memory (TMEM), special-function units (SFUs), integer and floating-point execution units, and the Tensor Memory Accelerator (TMA).
-- **Simulation of AI systems**, from reverse-engineering and modeling GPU microarchitectures to developing performance simulators for individual GPUs, inference frameworks, and GPU clusters.
+- **Simulation of AI systems**, from reverse-engineering and modeling GPU microarchitectures to developing performance simulators for individual GPUs and inference frameworks.
 - **Design-space exploration** for emerging AI workloads and advanced packaging.
 - **AI4IC** and, more broadly, the **capabilities and limitations of AI models**.
 
