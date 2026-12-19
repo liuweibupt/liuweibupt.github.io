@@ -10,7 +10,7 @@ redirect_from:
 
 # About Me
 
-I am a Ph.D. student in [DSPLab](https://dsp.ime.tsinghua.edu.cn/) at Tsinghua University's School of Integrated Circuits, advised by [Hu He](https://www.sic.tsinghua.edu.cn/info/1010/1734.htm).
+I am a Ph.D. candidate in [DSPLab](https://dsp.ime.tsinghua.edu.cn/) at Tsinghua University's School of Integrated Circuits, advised by [Hu He](https://www.sic.tsinghua.edu.cn/info/1010/1734.htm).
 
 My research spans **computer architecture for AI** and **AI for integrated circuit design** (AI4IC).
 
@@ -63,5 +63,5 @@ I am a core contributor to [Ventus](https://github.com/THU-DSP-LAB/ventus-gpgpu)
 
 ## Education
 
-- **Sep 2024–Present** · Tsinghua University, School of Integrated Circuits. Ph.D. student in Electronic Information.
+- **Sep 2024–Present** · Tsinghua University, School of Integrated Circuits. Ph.D. candidate in Electronic Information.
 - **Sep 2020–Jul 2024** · Beijing University of Posts and Telecommunications, School of Artificial Intelligence. Bachelor's degree in Artificial Intelligence.

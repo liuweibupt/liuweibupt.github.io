@@ -11,7 +11,7 @@ locale                   : "en-US"
 title                    : "Wei Liu"
 title_separator          : "-"
 name                     : &name "Wei Liu"
-description              : &description "Ph.D. student at Tsinghua University studying GPU architecture, simulation, and modeling."
+description              : &description "Ph.D. candidate at Tsinghua University studying GPU architecture, simulation, and modeling."
 url                      : https://liuweibupt.github.io # the base hostname & protocol for your site e.g. "https://mmistakes.github.io"
 baseurl                  : "" # the subpath of your site, e.g. "/blog"
 repository               : "liuweibupt/liuweibupt.github.io"
@@ -24,7 +24,7 @@ author:
   avatar           :
   name             : "Wei Liu"
   pronouns         : # example: "she/her"
-  bio              : "Ph.D. student at Tsinghua University"
+  bio              : "Ph.D. candidate at Tsinghua University"
   location         :
   # employer         : "Red Brick University"
   uri              : # URL
