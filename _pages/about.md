@@ -10,12 +10,14 @@ redirect_from:
 
 # About Me
 
-I am a Ph.D. student in [DSPLab](https://dsp.ime.tsinghua.edu.cn/) at Tsinghua University's School of Integrated Circuits, advised by [Hu He](https://www.sic.tsinghua.edu.cn/info/1010/1734.htm). My research interests span computer architecture, integrated circuit design, and AI.
+I am a Ph.D. student in [DSPLab](https://dsp.ime.tsinghua.edu.cn/) at Tsinghua University's School of Integrated Circuits, advised by [Hu He](https://www.sic.tsinghua.edu.cn/info/1010/1734.htm).
+
+My research spans **computer architecture for AI** and **AI for integrated circuit design** (AI4IC).
 
 - **GPU microarchitecture for AI workloads**, including Tensor Cores with tensor memory (TMEM), special-function units (SFUs), integer and floating-point execution units, and the Tensor Memory Accelerator (TMA).
 - **Simulation of AI systems**, from reverse-engineering and modeling GPU microarchitectures to developing performance simulators for individual GPUs, inference frameworks, and GPU clusters.
 - **Design-space exploration** for emerging AI workloads and advanced packaging.
-- **AI for integrated circuit design (AI4IC)** and, more broadly, the **capabilities and limitations of AI models**.
+- **AI4IC** and, more broadly, the **capabilities and limitations of AI models**.
 
 I am a core contributor to [Ventus](https://github.com/THU-DSP-LAB/ventus-gpgpu), an open-source RISC-V GPGPU. I lead AI hardware development for Ventus, including the [design of Tensor Cores](/blog/ventus-tensor-core/) and supporting execution units such as [SFUs](/blog/mpsfu/) and TMA. I study how to balance compute and memory resources for AI workloads within area and power budgets.
 
